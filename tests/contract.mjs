@@ -62,12 +62,14 @@ const film = { ratingKey: '10', key: '/library/metadata/10', type: 'movie', titl
     Guid: [{ id: 'imdb://tt1' }, { id: 'tmdb://42' }], Genre: [{ tag: 'Drama' }], Role: [{ id: 7, tag: 'Ann', role: 'Lead' }],
     Marker: [{ type: 'intro', startTimeOffset: 1000, endTimeOffset: 31000 }, { type: 'credits', startTimeOffset: 7000000,
         endTimeOffset: 7200000 }, { type: 'unknown' }],
-    Media: [{ id: 100, videoResolution: '4k', bitrate: 40000, container: 'mkv', Part: [{ id: 1000, indexes: 'sd',
+    Media: [{ id: 100, duration: 7100000, videoResolution: '4k', bitrate: 40000, container: 'mkv',
+        Part: [{ id: 1000, duration: 7000000, indexes: 'sd',
         key: '/library/parts/1000/1/file.mkv', file: '/srv/private/Film.mkv', size: 9007199254740993, Stream: [
             { streamType: 1, index: 0, codec: 'hevc', height: 2160, frameRate: '23.976', DOVIPresent: true },
             { streamType: 2, index: 1, codec: 'eac3', channels: 6, languageCode: 'eng' },
             { streamType: 3, codec: 'srt', key: '/library/streams/9' }] }] },
-    { id: 101, videoResolution: '1080', bitrate: 8000, container: 'mp4', Part: [{ id: 1001, indexes: 'sd,hd',
+    { id: 101, duration: 6500000, videoResolution: '1080', bitrate: 8000, container: 'mp4',
+        Part: [{ id: 1001, duration: 6400000, indexes: 'sd,hd',
         key: '/library/parts/1001/1/file.mp4', file: 'D:\\media\\Film.mp4', size: '9007199254740993', Stream: [
             { streamType: 1, index: 0, codec: 'h264', height: 1080, frameRate: '23.976' },
             { streamType: 3, codec: 'srt', key: '/library/streams/12', languageTag: 'en' }] }] }] };
@@ -104,8 +106,8 @@ function account(down) {
             ] } });
         },
         ['GET ' + local + '/video/:/transcode/universal/decision']: { MediaContainer: {
-            generalDecisionCode: 1001, transcodeDecisionCode: 1001, Metadata: [{ Media: [{ bitrate: 18000,
-                Part: [{ decision: 'transcode', Stream: [
+            generalDecisionCode: 1001, transcodeDecisionCode: 1001, Metadata: [{ Media: [{ bitrate: 18000, duration: 7100000,
+                Part: [{ decision: 'transcode', size: '9007199254740993', duration: 7000000, Stream: [
                     { streamType: 1, index: 0, codec: 'h264', height: 1080, decision: 'transcode' },
                     { streamType: 2, index: 1, codec: 'aac' }] }] }] }] } },
         ['GET ' + local + '/:/timeline']: {},
@@ -376,6 +378,11 @@ export function run() {
         check(result.playMethod === 'DirectPlay' && result.url === local + '/library/parts/1001/1/file.mp4?download=1'
             && result.variantId === '101', 'the edition asked for plays directly');
         check(result.streams[0].frameRate === 23.976, 'direct playback uses normalized numeric stream analysis');
+        check(result.source.bitrate === 8000000 && result.source.height === 1080
+            && result.source.sizeBytes === '9007199254740993' && result.source.runtimeTicks === '65000000000',
+            'source demand belongs to the selected edition, not the first edition or movie');
+        check(result.delivery.bitrate === 8000000 && result.delivery.sizeBytes === '9007199254740993'
+            && result.delivery.runtimeTicks === '64000000000', 'direct delivery uses the resolved file part duration');
         const sidecar = result.streams.find(s => s.external);
         check(sidecar && sidecar.url === local + '/library/streams/12' && sidecar.index >= 10000,
             'a sidecar subtitle comes with its file on the server and an index of its own');
@@ -391,6 +398,11 @@ export function run() {
     }).then(result => {
         check(result.playMethod === 'Transcode' && result.url.indexOf(local + '/video/:/transcode/universal/start.m3u8?') === 0,
             'what this device cannot play is transcoded');
+        check(result.source.bitrate === 40000000 && result.source.height === 2160
+            && result.source.sizeBytes === undefined && result.source.runtimeTicks === '71000000000',
+            'transcoding retains selected original demand and omits its unsafe numeric file size');
+        check(result.delivery.bitrate === 18000000 && result.delivery.sizeBytes === undefined
+            && result.delivery.runtimeTicks === undefined, 'HLS uses negotiated bitrate without trusting original sizes or durations');
         check(result.url.indexOf('mediaIndex=0') > 0 && result.url.indexOf('offset=60') > 0
             && result.url.indexOf('maxVideoBitrate=20000') > 0 && result.url.indexOf('videoResolution=1920x1080') > 0,
             'from the right edition, position and ceiling');

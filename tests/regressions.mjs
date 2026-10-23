@@ -23,12 +23,12 @@ const origin = 'https://server.plex.direct:32400';
 const media = { id: 2, bitrate: 40000, container: 'mkv', Part: [{ id: 3, key: '/library/parts/3/1/file.mkv',
     size: 8388608, Stream: [{ streamType: 1, codec: 'hevc', index: 0, width: 3840, height: 2160 }] }] };
 const movie = { ratingKey: '1', type: 'movie', title: 'Film', duration: 7200000, Media: [media] };
-function fixture(handler, capabilities) {
+function fixture(handler, capabilities, metadata = movie) {
     const host = { device: { id: 'device' }, capabilities: capabilities, emit: () => {}, delay: () => new Promise(() => {}),
         http: (url, options) => {
             const path = url.slice(url.indexOf('/', 8)).split('?')[0];
             if (path === '/library/metadata/1')
-                return response({ Metadata: [movie] });
+                return response({ Metadata: [metadata] });
             return handler(path, url, options);
         } };
     const source = createSource({ server: origin, token: 'secret', serverId: 'machine',
@@ -97,7 +97,7 @@ export function run() {
         const stopped = [];
         const remux = fixture((path, url) => {
             if (path.endsWith('/decision'))
-                return decision(40000, 2160, true);
+                return decision(39000, 2160, true);
             if (path === '/:/timeline') {
                 check(parameter(url, 'duration') === '7200000', 'timeline includes duration for watched thresholds');
                 return response({}, 503);
@@ -110,6 +110,9 @@ export function run() {
         });
         return remux.source.resolve({ itemId: '1', preferRemux: true }, remux.host).then(result => {
             check(result.playMethod === 'DirectStream', 'a copied video is reported as remux, not transcode');
+            check(result.source.bitrate === 40000000 && result.source.sizeBytes === 8388608 && result.delivery.bitrate === 39000000
+                && result.delivery.sizeBytes === undefined && result.delivery.runtimeTicks === undefined,
+                'remux delivery does not inherit the original file size or movie duration');
             return fails(() => remux.source.report({ event: 'stop', itemId: '1', playSessionId: result.playSessionId,
                 playMethod: result.playMethod, positionTicks: '50000000' }, remux.host), 'http_503').then(() => {
                 check(stopped.length === 1 && stopped[0] === result.playSessionId,
@@ -117,7 +120,79 @@ export function run() {
             });
         });
     }).then(authenticate).then(browse).then(probe).then(probeSourceFailures).then(baselineRepairs)
-        .then(clearedProgress).then(episodeSimilar);
+        .then(clearedProgress).then(episodeSimilar).then(resolveMetadata);
+}
+
+function resolveMetadata() {
+    const cases = [
+        ['edition duration wins for source only', '9007199254740993', 120000, 110000,
+            '9007199254740993', '1200000000', '1100000000'],
+        ['edition duration is not file duration', 4096, 120000, undefined, 4096, '1200000000', undefined],
+        ['part duration fills missing edition duration', 4096, undefined, 110000, 4096, '1100000000', '1100000000'],
+        ['movie duration never fills missing file analysis', undefined, undefined, undefined, undefined, undefined, undefined],
+        ['safe numeric size and maximum tick duration', 9007199254740991, '922337203685477', 922337203685477,
+            9007199254740991, '9223372036854770000', '9223372036854770000'],
+        ['maximum int64 size and overflowing tick duration', '9223372036854775807', 922337203685478, '922337203685478',
+            '9223372036854775807', undefined, undefined],
+        ['unsafe numeric quantities stay unknown', 9007199254740992, 9007199254740992, 9007199254740992,
+            undefined, undefined, undefined],
+        ['invalid edition duration falls back to valid part', 4096, -1, 110000, 4096, '1100000000', '1100000000']
+    ];
+    for (const invalid of [true, null, 0, -1, 1.5, '-1', '+1', '1.5', '1e3', ' 1', '', '9223372036854775808'])
+        cases.push(['invalid quantity ' + JSON.stringify(invalid), invalid, invalid, invalid, undefined, undefined, undefined]);
+    return cases.reduce((pending, [name, size, duration, partDuration, expectedSize, sourceRuntime, deliveryRuntime]) =>
+        pending.then(() => {
+            const selected = Object.assign({}, media, { duration: duration,
+                Part: [Object.assign({}, media.Part[0], { size: size, duration: partDuration })] });
+            const pms = fixture(() => { throw new Error('direct files need no transcode decision'); }, undefined,
+                Object.assign({}, movie, { Media: [selected] }));
+            return pms.source.resolve({ itemId: '1' }, pms.host).then(result => {
+                check(result.playMethod === 'DirectPlay' && String(result.source.sizeBytes) === String(expectedSize)
+                    && result.source.runtimeTicks === sourceRuntime && String(result.delivery.sizeBytes) === String(expectedSize)
+                    && result.delivery.runtimeTicks === deliveryRuntime, name);
+            });
+        }), Promise.resolve()).then(() => {
+        const multipart = Object.assign({}, media, { Part: [media.Part[0],
+            { id: 5, key: '/library/parts/5/file.mkv', size: 4096, duration: 60000 }] });
+        const single = Object.assign({}, media, { id: 4,
+            Part: [Object.assign({}, media.Part[0], { size: 8192, duration: 120000 })] });
+        const pms = fixture(() => { throw new Error('multipart rejection precedes transcode decisions'); }, undefined,
+            Object.assign({}, movie, { Media: [multipart, single] }));
+        return pms.source.resolve({ itemId: '1', variantId: '4' }, pms.host).then(result => {
+            check(result.variantId === '4' && result.delivery.sizeBytes === 8192 && result.delivery.runtimeTicks === '1200000000',
+                'an unselected multipart edition cannot contaminate the selected file metadata');
+            return [false, true].reduce((pending, forceTranscode) => pending.then(() =>
+                fails(() => pms.source.resolve({ itemId: '1', variantId: '2', forceTranscode: forceTranscode }, pms.host),
+                    'multipart_playback_unsupported')), Promise.resolve());
+        });
+    }).then(() => [undefined, 0, -1, 0.0005, 'unknown'].reduce((pending, bitrate) => pending.then(() => {
+        const pms = fixture(() => decision(bitrate, 720, false));
+        return pms.source.resolve({ itemId: '1', forceTranscode: true }, pms.host).then(result =>
+            check(result.playMethod === 'Transcode' && result.source.bitrate === 40000000 && result.delivery === undefined,
+                'an absent or invalid negotiated bitrate cannot become an original bitrate or requested ceiling'));
+    }), Promise.resolve())).then(() => {
+        return [
+            [4000, 3840.5, -1, 4000000, 0, 0],
+            [4000, 2147483647, 2147483647, 4000000, 2147483647, 2147483647],
+            [4000, 2147483648, Number.MAX_VALUE, 4000000, 0, 0],
+            [1000000000, 3840, 2160, 1000000000000, 3840, 2160],
+            [1000000001, 3840, 2160, 0, 3840, 2160],
+            [0.0005, 3840, 2160.5, 0, 3840, 0]
+        ].reduce((pending, [bitrate, width, height, expectedBitrate, expectedWidth, expectedHeight]) => pending.then(() => {
+            const selected = Object.assign({}, media, { bitrate: bitrate, Part: [Object.assign({}, media.Part[0],
+                { Stream: [{ streamType: 1, codec: 'hevc', width: width, height: height }] })] });
+            const pms = fixture(() => decision(4000, 720, false), undefined, Object.assign({}, movie, { Media: [selected] }));
+            return pms.source.resolve({ itemId: '1', maxBitrate: 1000000000000 }, pms.host).then(result =>
+                check(result.source.bitrate === expectedBitrate && result.source.width === expectedWidth
+                    && result.source.height === expectedHeight, 'source analysis always satisfies the integer admission contract'));
+        }), Promise.resolve());
+    }).then(() => {
+        const pms = fixture(() => { throw new Error('music resolve does not negotiate output analysis'); }, undefined,
+            Object.assign({}, movie, { type: 'track' }));
+        return pms.source.resolve({ itemId: '1', forceTranscode: true }, pms.host).then(result =>
+            check(result.playMethod === 'Transcode' && result.source.sizeBytes === 8388608 && result.delivery === undefined,
+                'music transcoding cannot advertise its original bytes or unconfirmed requested audio bitrate'));
+    });
 }
 
 function episodeSimilar() {

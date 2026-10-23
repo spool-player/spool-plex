@@ -897,7 +897,10 @@ export function createSource(configuration, sourceHost) {
                     return Object.assign(mapped, { index: 10000 + sidecars++,
                         url: /^\/library\/streams\/\d+/.test(String(rawStream.key)) ? server + rawStream.key : undefined });
                 };
-                function resolved(outputPart, method) {
+                function resolved(outputPart, method, outputBitrate) {
+                    const bitrate = Number(outputBitrate) * 1000;
+                    const delivery = method === 'DirectPlay' ? plan.delivery
+                        : Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 1000000000000 ? { bitrate: bitrate } : undefined;
                     sessions[session] = { itemId: String(raw.ratingKey), method: method,
                         duration: raw.duration || selected.duration, partId: part.id, endpoint: endpoint };
                     return {
@@ -905,7 +908,7 @@ export function createSource(configuration, sourceHost) {
                         headers: { 'X-Plex-Token': token, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                             'X-Plex-Session-Identifier': session },
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
-                        source: plan.source,
+                        source: plan.source, delivery: delivery,
                         timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
                         container: method === 'DirectPlay' ? selected.container || '' : 'mpegts',
                         streams: (outputPart.Stream || []).map(mapStream).filter(s => s.type), segments: segments(raw),
@@ -946,7 +949,7 @@ export function createSource(configuration, sourceHost) {
                     if (args.restrictVideoCodecs && outputVideo && (args.videoCodecs || [])
                         .map(c => String(c).toLowerCase()).indexOf(String(outputVideo.codec || '').toLowerCase()) < 0)
                         throw new Error('unsupported_transcode_codec');
-                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode');
+                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate);
                 });
             });
         },
