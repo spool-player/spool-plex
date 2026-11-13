@@ -383,6 +383,20 @@ export function createSource(configuration, sourceHost) {
         return request(host, 'GET', path, parameters).then(result => page(result, 0, Number.MAX_SAFE_INTEGER));
     }
 
+    let pendingDeck = null;
+    function onDeck() {
+        if (!active || stopped) throw new Error('account_locked');
+        if (!pendingDeck)
+            pendingDeck = all(sourceHost, '/library/onDeck').then(result => {
+                pendingDeck = null;
+                return result;
+            }, error => {
+                pendingDeck = null;
+                throw error;
+            });
+        return pendingDeck;
+    }
+
     const uri = id => 'server://' + serverId + '/' + library + '/library/metadata/' + id;
 
     function accountPolicy(host) {
@@ -803,10 +817,12 @@ export function createSource(configuration, sourceHost) {
         episodes: (args, host) => args.seasonId ? list(host, metadata(args.seasonId) + '/children', args)
             : list(host, metadata(args.seriesId) + '/allLeaves', args),
         // On Deck holds both what is half watched and what comes next.
-        resume: (args, host) => all(host, '/library/onDeck').then(p => ({ items: p.items.filter(i => Number(i.resumeTicks) > 0),
-            cursor: null, exhausted: true })),
-        nextUp: (args, host) => all(host, '/library/onDeck').then(p => ({
-            items: p.items.filter(i => i.type === 'Episode' && !(Number(i.resumeTicks) > 0)), cursor: null, exhausted: true
+        resume: (args, host) => onDeck().then(p => ({
+            items: p.items.filter(i => Number(i.resumeTicks) > 0).slice(0, args.limit), cursor: null, exhausted: true
+        })),
+        nextUp: (args, host) => onDeck().then(p => ({
+            items: p.items.filter(i => i.type === 'Episode' && !(Number(i.resumeTicks) > 0)).slice(0, args.limit),
+            cursor: null, exhausted: true
         })),
         latest: (args, host) => {
             const key = section(args.parentId);

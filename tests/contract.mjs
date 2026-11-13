@@ -88,7 +88,9 @@ function account(down) {
         ['GET ' + local + '/library/sections']: { MediaContainer: { Directory: [{ key: '1', title: 'Films', type: 'movie' },
             { key: '2', title: 'Shows', type: 'show' }] } },
         ['GET ' + local + '/library/metadata/10']: { MediaContainer: { Metadata: [film] } },
-        ['GET ' + local + '/library/onDeck']: { MediaContainer: { Metadata: [film, episode] } },
+        ['GET ' + local + '/library/onDeck']: { MediaContainer: { Metadata: [
+            film, Object.assign({}, film, { ratingKey: '11' }), episode,
+            Object.assign({}, episode, { ratingKey: '21' })] } },
         ['GET ' + local + '/hubs/search']: call => {
             const includeGuids = /[?&]includeGuids=1(?:&|$)/.test(call.url);
             const searchFilm = Object.assign({}, film, { Guid: includeGuids ? film.Guid : undefined });
@@ -121,7 +123,8 @@ function account(down) {
         ['DELETE ' + local + '/library/metadata/10']: {}
     }, down);
     const source = createSource({ server: local, token: 'server-token', serverId: 'machine',
-        connections: [{ uri: local, local: true }, { uri: remote, local: false }] }, { device: device, emit: pms.host.emit });
+        connections: [{ uri: local, local: true }, { uri: remote, local: false }] },
+        { device: device, emit: pms.host.emit, http: pms.host.http, delay: pms.host.delay });
     return { pms: pms, source: source };
 }
 
@@ -355,12 +358,21 @@ export function run() {
     }).then(result => {
         check(result.items.length === 2 && result.items[0].id === 'section:1' && result.items[1].collectionType === 'tvshows',
             'libraries');
-        return Promise.all([source.resume({ limit: 10 }, pms.host), source.nextUp({ limit: 10 }, pms.host)]);
+        const cancelledHost = Object.assign({}, pms.host, {
+            http: () => Promise.reject(new Error('operation_cancelled'))
+        });
+        return Promise.all([source.resume({ limit: 1 }, cancelledHost), source.nextUp({ limit: 1 }, pms.host)]);
     }).then(([resume, next]) => {
+        check(pms.calls.filter(c => c.path === '/library/onDeck').length === 1,
+            'one pending deck request feeds both Home shelves');
         check(resume.items.length === 1 && resume.items[0].id === '10', 'resume is what is half watched');
         check(next.items.length === 1 && next.items[0].id === '20', 'next up is the next episode');
-        step = 'details';
-        return source.details({ itemId: '10' }, pms.host);
+        return source.resume({ limit: 1 }, pms.host).then(() => {
+            check(pms.calls.filter(c => c.path === '/library/onDeck').length === 2,
+                'a later Home refresh fetches fresh deck data');
+            step = 'details';
+            return source.details({ itemId: '10' }, pms.host);
+        });
     }).then(result => {
         const variants = result.item.variants;
         check(variants.length === 2 && variants[0].filename === 'Film.mkv' && variants[1].filename === 'Film.mp4',

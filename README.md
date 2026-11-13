@@ -35,6 +35,12 @@ switch to another saved address that proves the same server and reconnect the no
 socket; mutations are not blindly retried, and authorization errors do not silently switch servers. Each Plex user of a server is its own Spool account. Failed sign-ins can
 be retried, expired link codes are renewed, and server lists scroll for accounts with many servers.
 
+Continue Watching and Next Up share one account-owned in-flight On Deck read,
+then apply their separate filters and requested limits. The mixed server response
+is not truncated before filtering, so a long in-progress prefix cannot hide
+upcoming episodes. The shared read is discarded on completion or failure; later
+refreshes fetch current data rather than reusing a timed cache.
+
 Plex decimal-string frame rates and ratings are normalized to finite numbers
 before returning media metadata. Missing file-track indexes use Spool's `-1`
 analysis sentinel; library summaries and sidecar subtitles must not invent a
@@ -388,6 +394,9 @@ To try a checkout in Spool without releasing it, configure Spool with
 `-DSPOOL_PROVIDER_OVERRIDES=spool.plex=/path/to/spool-plex`.
 
 ## Releasing
+
+**0.2.3 (unreleased)** removes duplicate concurrent On Deck downloads for Home
+and honours each shelf's requested result limit.
 
 Release **0.2.1** stops asking for the PIN of the Plex account this device
 signed in with, which Plex itself never requires; other Home members' PINs are
