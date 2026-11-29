@@ -2,13 +2,15 @@
 // Home credentials never authenticate PMS or Companion requests. PINs live only
 // in the submitted operation. Core alone owns activation reasons and grants.
 import { parseXml } from './xml.mjs';
+import { http } from './http.mjs';
+import { isRecord, key, plexFlag as truth } from './items.mjs';
 
-const truth = value => value === true || value === 1 || value === '1';
 const text = value => value === undefined || value === null ? '' : String(value);
 const code = error => String(error && error.message || error);
 function identity(user) {
-    if (!user || !text(user.id)) throw new Error('home_identity_mismatch');
-    return { id: text(user.id), name: text(user.title || user.username),
+    const id = isRecord(user) && key(user.id);
+    if (!id) throw new Error('home_identity_mismatch');
+    return { id: id, name: text(user.title || user.username),
         homeProtected: truth(user.protected), homeManaged: truth(user.restricted), homeAdmin: truth(user.admin) };
 }
 
@@ -31,7 +33,7 @@ export function createHome(options) {
             headers['Content-Type'] = 'application/x-www-form-urlencoded';
             request.body = 'pin=' + encodeURIComponent(pin || '');
         }
-        return host.http('https://plex.tv' + path, request).then(response => {
+        return http(host, 'https://plex.tv' + path, request).then(response => {
             current();
             if (response.status === 401 || response.status === 403)
                 throw new Error(method === 'POST' && pin ? 'home_authentication_failed' : 'http_401');
@@ -52,7 +54,7 @@ export function createHome(options) {
     function linkedIdentity(host, linkedToken) {
         return options.tv(host, 'GET', '/api/v2/user', {}, linkedToken).then(profile => {
             current();
-            return text(profile.id);
+            return identity(profile).id;
         });
     }
     function asLinkedBy(members, linkedId) {
@@ -62,7 +64,7 @@ export function createHome(options) {
         if (!activeToken) throw new Error('invalid_config');
         return options.tv(host, 'GET', '/api/v2/user', {}, activeToken).then(profile => {
             current();
-            if (text(profile.id) !== user.id) throw new Error('home_identity_mismatch');
+            if (identity(profile).id !== user.id) throw new Error('home_identity_mismatch');
             if (profile.restricted !== undefined) user.homeManaged = truth(profile.restricted);
             return options.tv(host, 'GET', '/api/v2/resources', { includeHttps: 1, includeRelay: 1 }, activeToken);
         }).then(result => {
@@ -95,11 +97,12 @@ export function createHome(options) {
         // plex.tv lists only the servers shared with this member.
         const target = result.servers.find(server => server.id === configuration.serverId);
         if (!target) throw new Error('permission_denied');
+        const proof = grant(result.user.activeAccountToken);
         return options.refreshServer(host, target, result.user.activeAccountToken).then(() => {
             current();
             managed = result.user.homeManaged === true;
             authenticated = true;
-            return { grant: grant(result.user.activeAccountToken) };
+            return { grant: proof };
         });
     }
     return {
@@ -161,7 +164,8 @@ export function createHome(options) {
                 throw new Error('invalid_activation_grant');
             const autoStartup = args.reason === 'startup' && args.lastUsed && automatic;
             const mayReuse = args.reason === 'linked' || autoStartup || args.reason === 'family' && cached;
-            const activeToken = args.reason === 'family' && cached ? cached.activeAccountToken : configuration.activeAccountToken;
+            const savedToken = options.activeAccountToken();
+            const activeToken = args.reason === 'family' && cached ? cached.activeAccountToken : savedToken;
             const savedUser = { id: activation.identityId, name: configuration.userName || '',
                 homeManaged: configuration.homeManaged === true };
             if (mayReuse) {
@@ -170,8 +174,9 @@ export function createHome(options) {
                     // offline. Invalid credentials/identity/permission never do.
                     if (!autoStartup || code(error) !== 'network_error') throw error;
                     if (!activeToken || !configuration.token || !configuration.server) throw error;
+                    const proof = grant(activeToken);
                     authenticated = true;
-                    return { grant: grant(activeToken) };
+                    return { grant: proof };
                 });
             }
             return Promise.all([users(host, configuration.linkedAccountToken),
@@ -186,8 +191,8 @@ export function createHome(options) {
                 // this device; switching again is only needed once it is rejected.
                 const switched = () => switchUser(host, configuration.linkedAccountToken, member,
                     args.answers && args.answers.pin || '');
-                const resumed = member.homeProtected || !configuration.activeAccountToken ? switched()
-                    : resources(host, member, configuration.activeAccountToken)
+                const resumed = member.homeProtected || !savedToken ? switched()
+                    : resources(host, member, savedToken)
                         .catch(error => code(error) === 'http_401' ? switched() : Promise.reject(error));
                 return resumed.then(result => finish(host, result)).then(result => {
                     const remember = args.answers && args.answers.remember;

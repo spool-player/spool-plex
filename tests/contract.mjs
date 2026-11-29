@@ -13,6 +13,7 @@ import { run as playQueue } from './play-queue.mjs';
 import { run as remoteContracts } from './remote.mjs';
 import { run as home } from './home.mjs';
 import { run as downloadContracts } from './download.mjs';
+import { run as hardening } from './hardening.mjs';
 
 let step = 'start';
 function check(value, message) {
@@ -258,11 +259,13 @@ function playbackFollowupContracts() {
 // third of a second to answer and the others answer at once.
 function settles(server, list, slow) {
     const events = [];
-    const spin = ms => { const end = Date.now() + ms; while (Date.now() < end) { } };
+    const now = Date.now;
+    let clock = 0;
+    Date.now = () => clock;
     const host = { device: device, capabilities: { accountActivation: true }, delay: () => new Promise(() => {}),
         emit: (type, payload) => events.push([type, payload]),
         http: url => {
-            if (slow && url.indexOf(slow) === 0) spin(300);
+            if (slow && url.indexOf(slow) === 0) clock += 300;
             return respond({ MediaContainer: { machineIdentifier: 'machine' } });
         } };
     const source = createSource({ server: server, serverId: 'machine', token: 'server-token', connections: connections(list) }, host);
@@ -270,7 +273,7 @@ function settles(server, list, slow) {
         const moved = events.filter(e => e[0] === 'configuration').pop();
         source.signOut();
         return moved ? moved[1] : { server: server };
-    });
+    }).then(result => { Date.now = now; return result; }, error => { Date.now = now; throw error; });
 }
 
 function addressChoice() {
@@ -534,5 +537,6 @@ export function run() {
             { state: 'stopped', ratingKey: '10' }, { state: 'playing', ratingKey: '11' }] } }, emit, () => later++);
         check(later === 1, 'finished scans become one later change');
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
-    }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(regressions).then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home);
+    }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(regressions)
+        .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening);
 }

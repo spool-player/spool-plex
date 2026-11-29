@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // Plex for Spool: one source per Plex user and server.
 
-import { collectionTypes, container, item, milliseconds, page, segments, stream, trickplay } from './items.mjs';
+import { asArray, collectionTypes, container, isRecord, item, itemRows, key as itemKey, milliseconds, page, pageWindow,
+    partAvailable, partPath, plexFalse as isFalse, plexFlag as isTrue, records, resourcePath, segments, stream, ticks,
+    trickplay } from './items.mjs';
+import { http, json, transport } from './http.mjs';
 import { connect } from './events.mjs';
 import { playbackPlan } from './profile.mjs';
 import { createPlayQueueReporter } from './play-queue.mjs';
@@ -27,7 +30,7 @@ function query(values) {
 }
 
 function segment(value) {
-    if (typeof value !== 'string' || !value)
+    if (typeof value !== 'string' || !value || value === '.' || value === '..')
         throw new Error('missing_id');
     return encodeURIComponent(value);
 }
@@ -39,10 +42,14 @@ function start(args) {
             throw new Error('invalid_cursor');
         return args.offset;
     }
-    const cursor = args.cursor ? String(args.cursor) : '0';
-    if (!/^\d+$/.test(cursor))
+    return cursorOffset(args.cursor ? String(args.cursor) : '0');
+}
+
+function cursorOffset(cursor) {
+    const offset = Number(cursor);
+    if (!/^\d+$/.test(cursor) || !Number.isSafeInteger(offset))
         throw new Error('invalid_cursor');
-    return Number(cursor);
+    return offset;
 }
 
 function section(id) {
@@ -65,18 +72,12 @@ export function headers(device, token) {
     return result;
 }
 
-function parse(response) {
-    if (response.status < 200 || response.status >= 300)
-        throw new Error('http_' + response.status);
-    return response.body ? JSON.parse(response.body) : {};
-}
-
 // Local addresses, then ones the owner set up (a custom access URL), then
 // plex.direct's remote ones, then Plex's relay. Advertised local addresses
 // also get an HTTP fallback when the plex.direct certificate fails.
 export function connections(list) {
-    const sorted = (Array.isArray(list) ? list : []).filter(c => c && customAddress(c.uri))
-        .map(c => ({ uri: c.uri, local: Boolean(c.local) && !c.relay, relay: Boolean(c.relay), address: c.address, port: c.port }))
+    const sorted = records(list).filter(c => customAddress(c.uri))
+        .map(c => ({ uri: c.uri, local: isTrue(c.local) && !isTrue(c.relay), relay: isTrue(c.relay), address: c.address, port: c.port }))
         .sort((a, b) => rank(a) - rank(b));
     const result = [];
     const add = (uri, local, relay) => {
@@ -90,7 +91,7 @@ export function connections(list) {
     };
     for (const c of sorted) {
         add(c.uri, c.local, c.relay);
-        if (c.local && c.address && c.port) {
+        if (c.local && typeof c.address === 'string' && c.address && /^\d+$/.test(String(c.port))) {
             const address = c.address.indexOf(':') >= 0 && c.address[0] !== '[' ? '[' + c.address + ']' : c.address;
             add('http://' + address + ':' + c.port, true, false);
         }
@@ -134,26 +135,33 @@ export function addressLabel(uri, local, relay) {
 // An address the viewer typed for their server, such as a custom access URL
 // plex.tv does not advertise. A bare host name is taken to mean HTTPS.
 export function customAddress(text) {
-    let value = String(text || '').trim().replace(/\/+$/, '');
+    if (typeof text !== 'string') return '';
+    let value = text.trim().replace(/\/+$/, '');
     if (!value)
         return '';
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value))
         value = 'https://' + value;
-    return /^https?:\/\/[^\s/?#@]+$/i.test(value) ? value : '';
+    const match = /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]+))?$/i.exec(value);
+    if (!match || match[3] && (Number(match[3]) < 1 || Number(match[3]) > 65535)) return '';
+    return match[1].toLowerCase() + '://' + match[2].toLowerCase() + (match[3] ? ':' + Number(match[3]) : '');
 }
 
 export function createSource(configuration, sourceHost) {
     if ((configuration.server || configuration.serverId || configuration.homeFamilyId)
-        && (typeof configuration.server !== 'string' || !configuration.server
+        && (!customAddress(configuration.server)
             || typeof configuration.token !== 'string' || !configuration.token))
         throw new Error('invalid_config');
     const device = sourceHost.device || {};
     let token = configuration.token || '';
     let activeAccountToken = configuration.activeAccountToken || '';
     const serverId = configuration.serverId || '';
-    let known = configuration.connections || [];
-    let server = configuration.server || '';
-    const sessions = {};
+    let known = records(configuration.connections).filter(c => customAddress(c.uri))
+        .map(c => ({ uri: customAddress(c.uri), local: isTrue(c.local) && !isTrue(c.relay), relay: isTrue(c.relay),
+            label: addressLabel(customAddress(c.uri), isTrue(c.local) && !isTrue(c.relay), isTrue(c.relay)) }));
+    let server = customAddress(configuration.server);
+    let owned = configuration.owned;
+    const sessions = new Map();
+    let reportingSession;
     let disconnect = null;
     const declared = ["search", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
     const negotiated = {};
@@ -177,9 +185,14 @@ export function createSource(configuration, sourceHost) {
     let setupUser = null;
     let setupServers = [];
     let setupGeneration = 0;
+    let setupPin = null;
+
+    function checkSetup(generation) {
+        if (stopped || generation !== setupGeneration) throw new Error('cancelled');
+    }
 
     function setupResult(result, generation) {
-        if (stopped || generation !== setupGeneration) throw new Error('cancelled');
+        checkSetup(generation);
         setupUser = result.user;
         setupServers = result.servers || [];
         if (result.homeUsers) setupLinked = result.user;
@@ -190,7 +203,7 @@ export function createSource(configuration, sourceHost) {
         const answer = {
             user: publicUser(result.user),
             servers: setupServers.map(value => ({ id: value.id, name: value.name, connections: value.connections,
-                owned: value.owned === true || value.owned === 1 || value.owned === '1', owner: value.owner || '' }))
+                owned: isTrue(value.owned), owner: value.owner || '' }))
         };
         if (result.homeUsers) answer.homeUsers = result.homeUsers.map(publicUser);
         return answer;
@@ -203,8 +216,8 @@ export function createSource(configuration, sourceHost) {
 
     function tv(host, method, path, parameters, userToken) {
         const suffix = query(parameters || {});
-        return host.http(plexTv + path + (suffix ? '?' + suffix : ''), { method: method,
-            headers: headers(device, userToken) }).then(parse);
+        return http(host, plexTv + path + (suffix ? '?' + suffix : ''), { method: method,
+            headers: headers(device, userToken) }).then(json);
     }
 
     // Four probes at most share one four-second deadline. The address that
@@ -219,13 +232,13 @@ export function createSource(configuration, sourceHost) {
         let settle = null;
         const done = new Promise(resolve => { settle = resolve; });
         const near = fastest => fastest * 1.5 + 50;
-        host.delay(4000).then(() => settle());
+        host.delay(4000).then(() => settle(), () => settle());
         function worker() {
             if (settled || stopped || next >= candidates.length) return Promise.resolve();
             const index = next++;
             const began = Date.now();
-            return host.http(candidates[index].uri + '/', { headers: headers(device, accessToken) })
-                .then(parse).then(result => container(result).machineIdentifier === expectedId
+            return http(host, candidates[index].uri + '/', { headers: headers(device, accessToken) })
+                .then(json).then(result => expectedId && container(result).machineIdentifier === expectedId
                     ? 'ok' : 'home_server_identity_mismatch', error => code(error))
                 .then(result => {
                     if (settled) return null;
@@ -233,7 +246,7 @@ export function createSource(configuration, sourceHost) {
                     const first = result === 'ok' && !candidates[index].relay
                         && !results.some((r, i) => r && r.result === 'ok' && !candidates[i].relay);
                     results[index] = { result: result, ms: ms };
-                    if (first) host.delay(near(ms) - ms).then(() => settle());
+                    if (first) host.delay(near(ms) - ms).then(() => settle(), () => settle());
                     return worker();
                 });
         }
@@ -249,9 +262,14 @@ export function createSource(configuration, sourceHost) {
                 return pool.filter(x => x.r.ms <= near(fastest)).sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i)[0].c;
             }
             const codes = results.map(r => r && r.result);
-            if (codes.indexOf('origin_denied') >= 0) throw new Error('origin_denied');
-            if (codes.some(result => result === 'http_401' || result === 'http_403')) throw new Error('http_401');
+            for (const failure of ['operation_cancelled', 'action_cancelled', 'cancelled', 'http_401', 'http_403']) {
+                if (codes.includes(failure)) throw new Error(failure);
+            }
             if (codes.indexOf('home_server_identity_mismatch') >= 0) throw new Error('home_server_identity_mismatch');
+            if (codes.includes('origin_denied') || codes.includes('request_denied')) throw new Error('origin_denied');
+            const responseError = codes.find(value => value === 'invalid_json' || value === 'invalid_response'
+                || value === 'request_failed' || /^http_[1-5]\d\d$/.test(value));
+            if (responseError) throw new Error(responseError);
             throw new Error('network_error');
         });
     }
@@ -271,14 +289,19 @@ export function createSource(configuration, sourceHost) {
         return saved && saved.label || addressLabel(uri, Boolean(saved && saved.local), Boolean(saved && saved.relay));
     }
 
+    function closeSocket() {
+        if (!disconnect) return;
+        disconnect();
+        disconnect = null;
+    }
+
     function useServer(base) {
         if (server === base)
             return;
         server = base;
         sourceHost.emit('configuration', { server: base, serverAddress: labelOf(base) });
         if (disconnect) {
-            disconnect();
-            disconnect = null;
+            closeSocket();
             openSocket();
         }
     }
@@ -290,16 +313,36 @@ export function createSource(configuration, sourceHost) {
         if (!active || stopped) throw new Error('account_locked');
         openSocket();
         const suffix = query(parameters || {});
-        const send = base => host.http(base + path + (suffix ? '?' + suffix : ''),
-            { method: method, headers: headers(device, token) }).then(parse);
-        return send(server).catch(error => {
-            if (method !== 'GET' || code(error) !== 'network_error' || known.length === 0)
+        const original = server;
+        const credential = token;
+        function checkCurrent() {
+            if (stopped || credential !== token) throw new Error('cancelled');
+        }
+        const send = base => http(host, base + path + (suffix ? '?' + suffix : ''),
+            { method: method, headers: headers(device, credential) }).then(result => {
+            checkCurrent();
+            return json(result);
+        });
+        return send(original).catch(error => {
+            checkCurrent();
+            // Some PMS mutations use GET. Repeating them can double-count
+            // watched events or change a timeline after its state has moved on.
+            if (method !== 'GET' || path.startsWith('/:/') || path === '/security/token' || /\/(decision|stop)$/.test(path)
+                || !['network_error', 'http_502', 'http_503', 'http_504', 'origin_denied'].includes(code(error))
+                || known.length === 0 || !serverId)
                 throw error;
-            const others = savedCandidates().filter(c => c.uri !== server);
-            return reach(host, others, token, serverId).then(chosen => {
-                useServer(chosen.uri);
-                return send(chosen.uri);
-            }, () => { throw error; });
+            if (server !== original) return send(server);
+            const others = savedCandidates().filter(c => c.uri !== original);
+            return reach(host, others, credential, serverId).then(chosen => {
+                checkCurrent();
+                if (server === original) useServer(chosen.uri);
+                return send(server);
+            }, failure => {
+                checkCurrent();
+                if (server !== original) return send(server);
+                if (['http_401', 'operation_cancelled', 'action_cancelled', 'cancelled'].includes(code(failure))) throw failure;
+                throw error;
+            });
         });
     }
 
@@ -311,8 +354,10 @@ export function createSource(configuration, sourceHost) {
     // Plex's raw-file route is a download endpoint. Without this switch some
     // servers return 500 even though the authenticated part is accessible.
     function partUrl(key) {
-        const path = /[?&]download=/.test(key) ? key.replace(/([?&])download=[^&]*/, '$1download=1')
-            : key + (key.indexOf('?') < 0 ? '?' : '&') + 'download=1';
+        const resource = partPath(key);
+        if (!resource) throw new Error('selected_part_unavailable');
+        const path = /[?&]download=/.test(resource) ? resource.replace(/([?&])download=[^&]*/, '$1download=1')
+            : resource + (resource.indexOf('?') < 0 ? '?' : '&') + 'download=1';
         return server + path;
     }
     const metadata = id => '/library/metadata/' + segment(id);
@@ -330,10 +375,11 @@ export function createSource(configuration, sourceHost) {
     let remote = makeRemote();
     function serverResources(resources) {
         const seen = new Set();
-        return (Array.isArray(resources) ? resources : [])
+        if (!Array.isArray(resources)) throw new Error('invalid_response');
+        return records(resources)
             .filter(r => {
                 if (!r || typeof r.clientIdentifier !== 'string' || !r.clientIdentifier || seen.has(r.clientIdentifier)
-                        || String(r.provides || '').split(',').indexOf('server') < 0
+                        || !String(r.provides || '').split(',').map(value => value.trim()).includes('server')
                         || typeof r.accessToken !== 'string' || !r.accessToken) return false;
                 seen.add(r.clientIdentifier);
                 return true;
@@ -348,7 +394,7 @@ export function createSource(configuration, sourceHost) {
                 headers(device, token));
     }
     const home = createHome({ configuration: configuration, capabilities: capabilities, tv: tv,
-        headers: value => headers(device, value), servers: serverResources,
+        headers: value => headers(device, value), servers: serverResources, activeAccountToken: () => activeAccountToken,
         emit: (event, value) => sourceHost.emit(event, value),
         refreshServer: (host, target, activeToken) => {
             // Resource refresh does not silently grant newly advertised origins,
@@ -362,10 +408,14 @@ export function createSource(configuration, sourceHost) {
                     candidates.push(c);
             }
             return reach(host, candidates, target.token, serverId).then(chosen => {
+                if (server !== chosen.uri || token !== target.token) closeSocket();
                 server = chosen.uri;
                 token = target.token;
                 known = candidates;
                 activeAccountToken = activeToken;
+                owned = target.owned;
+                policy = null;
+                denied.clear();
                 sourceHost.emit('configuration', { server: server, serverAddress: labelOf(server), connections: known,
                     token: token, activeAccountToken: activeToken, owned: target.owned });
             });
@@ -408,14 +458,6 @@ export function createSource(configuration, sourceHost) {
         return policy;
     }
 
-    function isFalse(value) {
-        return value === false || value === 0 || value === '0';
-    }
-
-    function isTrue(value) {
-        return value === true || value === 1 || value === '1';
-    }
-
     function writable(raw) {
         return !isTrue(raw.smart) && !isTrue(raw.radio) && !isTrue(raw.readOnly) && !isFalse(raw.canEdit)
             && !isFalse(raw.canEditItems);
@@ -440,11 +482,19 @@ export function createSource(configuration, sourceHost) {
                 throw error;
             return request(host, 'GET', '/playlists/' + segment(id));
         }).then(result => {
-            const raw = (container(result).Metadata || container(result).Directory || [])[0];
+            const raw = records(itemRows(result)).find(row => itemKey(row.ratingKey) === id);
             if (!raw)
                 throw new Error('http_404');
             return raw;
         });
+    }
+
+    function metadataRow(result, id) {
+        return records(container(result).Metadata).find(row => itemKey(row.ratingKey) === id);
+    }
+
+    function directories(result) {
+        return records(container(result).Directory).filter(row => /^\d+$/.test(itemKey(row.key) || ''));
     }
 
     function collectionState(host, id) {
@@ -453,7 +503,7 @@ export function createSource(configuration, sourceHost) {
                 throw new Error('collection_unavailable');
             const playlist = raw.type === 'playlist';
             const editable = writable(raw) && !denied.has('edit:' + id)
-                && (playlist || !isFalse(configuration.owned));
+                && (playlist || !isFalse(owned));
             const ordered = playlist || Number(raw.collectionSort) === 2;
             return { raw: raw, path: playlist ? '/playlists/' + segment(id)
                 : '/library/collections/' + segment(id), playlist: playlist,
@@ -472,9 +522,9 @@ export function createSource(configuration, sourceHost) {
         return Promise.all([rawItem(host, args.itemId), accountPolicy(host)]).then(([raw, account]) => {
             const collection = raw.type === 'collection';
             const playlist = raw.type === 'playlist';
-            const manageCollections = !isFalse(configuration.owned);
+            const manageCollections = !isFalse(owned);
             const deleteAllowed = !isFalse(raw.canDelete) && !isTrue(raw.readOnly) && !isTrue(raw.smart) && !isTrue(raw.radio)
-                && (playlist || !isFalse(configuration.owned) && !isFalse(account.allowMediaDeletion));
+                && (playlist || !isFalse(owned) && !isFalse(account.allowMediaDeletion));
             const actions = [];
             if (['movie', 'episode', 'track', 'album', 'clip'].indexOf(raw.type) >= 0
                 && !denied.has('playlist'))
@@ -498,7 +548,7 @@ export function createSource(configuration, sourceHost) {
     function genreId(host, key, name) {
         const cached = genreIds[key] ? Promise.resolve(genreIds[key])
             : request(host, 'GET', '/library/sections/' + key + '/genre').then(result => {
-                genreIds[key] = container(result).Directory || [];
+                genreIds[key] = records(container(result).Directory);
                 return genreIds[key];
             });
         return cached.then(genres => {
@@ -582,6 +632,7 @@ export function createSource(configuration, sourceHost) {
         // servers. These run before the account exists.
         setupCancel: () => {
             ++setupGeneration;
+            setupPin = '';
             return {};
         },
         // Adding a profile or another server reuses the plex.tv sign-in of an
@@ -592,33 +643,66 @@ export function createSource(configuration, sourceHost) {
             if (!saved || !saved.linkedAccountToken)
                 return { relink: true };
             const generation = ++setupGeneration;
+            setupPin = '';
+            setupLinked = null;
+            setupUser = null;
+            setupServers = [];
             return tv(host, 'GET', '/api/v2/user', {}, saved.linkedAccountToken)
-                .then(profile => home.linked(host, profile, saved.linkedAccountToken))
+                .then(profile => {
+                    checkSetup(generation);
+                    return home.linked(host, profile, saved.linkedAccountToken);
+                })
                 .then(result => {
                     if (saved.homeFamilyId && result.user.homeFamilyId !== saved.homeFamilyId)
                         throw new Error('home_identity_mismatch');
                     return setupResult(result, generation);
                 }, error => {
                     // A revoked sign-in is not an error to show; link again.
-                    if (code(error) === 'http_401') return { relink: true };
+                    checkSetup(generation);
+                    if (['http_401', 'http_403'].includes(code(error))) return { relink: true };
                     throw error;
                 });
         },
         pinStart: (args, host) => {
-            ++setupGeneration;
+            const generation = ++setupGeneration;
+            setupPin = '';
             setupLinked = null;
             setupUser = null;
             setupServers = [];
             return tv(host, 'POST', '/api/v2/pins', { strong: false })
-                .then(pin => ({ id: String(pin.id), code: pin.code }));
+                .then(pin => {
+                    checkSetup(generation);
+                    const id = itemKey(pin.id);
+                    if (!id || !/^\d+$/.test(id) || typeof pin.code !== 'string' || !/^[a-z0-9]{1,16}$/i.test(pin.code))
+                        throw new Error('invalid_pin_response');
+                    setupPin = id;
+                    return { id: id, code: pin.code };
+                }, error => {
+                    checkSetup(generation);
+                    throw error;
+                });
         },
         pinPoll: (args, host) => {
             const generation = setupGeneration;
-            return tv(host, 'GET', '/api/v2/pins/' + segment(String(args.id || ''))).then(pin => {
-                if (!pin.authToken) return { pending: true };
+            const id = itemKey(args.id);
+            if (!id || !/^\d+$/.test(id)) throw new Error('invalid_pin');
+            if (setupPin !== null && setupPin !== id) throw new Error('cancelled');
+            return tv(host, 'GET', '/api/v2/pins/' + id).then(pin => {
+                checkSetup(generation);
+                if (!isRecord(pin) || pin.id !== undefined && itemKey(pin.id) !== id)
+                    throw new Error('invalid_pin_response');
+                if (pin.authToken === undefined || pin.authToken === null || pin.authToken === '') return { pending: true };
+                if (typeof pin.authToken !== 'string') throw new Error('invalid_pin_response');
                 return tv(host, 'GET', '/api/v2/user', {}, pin.authToken)
-                    .then(user => home.linked(host, user, pin.authToken))
+                    .then(user => {
+                        checkSetup(generation);
+                        return home.linked(host, user, pin.authToken);
+                    })
                     .then(result => setupResult(result, generation));
+            }, error => {
+                checkSetup(generation);
+                if (['http_404', 'http_410'].includes(code(error))) throw new Error('pin_expired');
+                throw error;
             });
         },
         // Which server answers at a typed address. Plex serves its identity
@@ -627,8 +711,12 @@ export function createSource(configuration, sourceHost) {
             const address = customAddress(args.address);
             if (!address)
                 throw new Error('invalid_address');
-            return host.http(address + '/identity', { headers: headers(device) }).then(parse)
-                .then(result => ({ address: address, id: String(container(result).machineIdentifier || '') }));
+            return http(host, address + '/identity', { headers: headers(device) }).then(json)
+                .then(result => {
+                    const id = container(result).machineIdentifier;
+                    if (typeof id !== 'string' || !id) throw new Error('address_unreachable');
+                    return { address: address, id: id };
+                });
         },
         // The authenticated root both verifies the token and checks that an
         // advertised address still belongs to the selected server.
@@ -644,10 +732,12 @@ export function createSource(configuration, sourceHost) {
             // A typed address is tried first and kept with the advertised ones;
             // like them, it must prove it is the chosen server below.
             const typed = customAddress(args.address);
+            if (args.address && !typed) throw new Error('invalid_address');
             const candidates = (typed ? [{ uri: typed, local: false, label: addressLabel(typed, false, false) }] : [])
-                .concat((target.connections || []).filter(c => c.uri !== typed));
+                .concat(target.connections.filter(c => c.uri !== typed && (!Array.isArray(args.approved) || args.approved.includes(c.uri))));
+            if (!candidates.length && target.connections.length) throw new Error('origin_denied');
             return reach(host, candidates, target.token, target.id).then(chosen => {
-                if (stopped || generation !== setupGeneration) throw new Error('cancelled');
+                checkSetup(generation);
                 sourceHost.emit('configuration', Object.assign(user.rememberPin ? { homeAutomaticSignIn: true } : {}, {
                     server: chosen.uri, serverAddress: chosen.label || addressLabel(chosen.uri, chosen.local, chosen.relay),
                     connections: candidates, token: target.token,
@@ -660,13 +750,14 @@ export function createSource(configuration, sourceHost) {
                 return { account: user.id + '@' + target.id, group: target.id,
                     label: user.name || '', detail: target.name || '' };
             }).catch(error => {
-                if (['http_401', 'origin_denied', 'cancelled'].includes(code(error))) throw error;
+                if (['http_401', 'http_403', 'origin_denied', 'cancelled', 'operation_cancelled', 'action_cancelled']
+                    .includes(code(error))) throw error;
                 throw new Error('server_unreachable');
             });
         },
 
         libraries: (args, host) => request(host, 'GET', '/library/sections').then(result => ({
-            items: (container(result).Directory || []).map(d => ({ id: 'section:' + d.key, title: d.title || '',
+            items: directories(result).map(d => ({ id: 'section:' + d.key, title: d.title || '',
                 collectionType: collectionTypes[d.type] || '' }))
         })),
         browse: (args, host) => {
@@ -683,8 +774,10 @@ export function createSource(configuration, sourceHost) {
             const match = /^(\d+):(\d+)$/.exec(String(args.cursor || '0:0'));
             if (!match)
                 throw new Error('invalid_cursor');
+            const sectionIndex = cursorOffset(match[1]);
+            const offset = cursorOffset(match[2]);
             return request(host, 'GET', '/library/sections').then(result => {
-                const wanted = (container(result).Directory || [])
+                const wanted = directories(result)
                     .filter(d => !args.collectionType || collectionTypes[d.type] === args.collectionType);
                 const limit = Math.min(Math.max(args.limit || 72, 1), 100);
                 const rows = [];
@@ -694,16 +787,16 @@ export function createSource(configuration, sourceHost) {
                     return sectionParameters(host, String(wanted[index].key), args).then(parameters =>
                         list(host, '/library/sections/' + wanted[index].key + '/all',
                             { cursor: String(offset), limit: limit - rows.length }, parameters)).then(p => {
-                        rows.push(...p.items);
+                        for (const row of p.items) rows.push(row);
                         const nextIndex = p.exhausted ? index + 1 : index;
                         const nextOffset = p.exhausted ? 0 : Number(p.cursor);
-                        if (rows.length >= limit)
+                        if (rows.length >= limit || !p.exhausted && p.items.length === 0)
                             return { items: rows, cursor: nextIndex < wanted.length ? nextIndex + ':' + nextOffset : null,
                                 exhausted: nextIndex >= wanted.length };
                         return collect(nextIndex, nextOffset);
                     });
                 }
-                return collect(Number(match[1]), Number(match[2]));
+                return collect(sectionIndex, offset);
             });
         },
         // Plex counts a section's titles by first character itself, honouring
@@ -716,7 +809,7 @@ export function createSource(configuration, sourceHost) {
                 delete parameters.sort;
                 return request(host, 'GET', '/library/sections/' + key + '/firstCharacter', parameters);
             }).then(result => ({
-                entries: (container(result).Directory || []).map(d => ({ label: String(d.title || d.key || ''),
+                entries: records(container(result).Directory).map(d => ({ label: String(d.title || d.key || ''),
                     count: Number(d.size) || 0 })).filter(entry => entry.label && entry.count > 0)
             }));
         },
@@ -728,11 +821,16 @@ export function createSource(configuration, sourceHost) {
                 { query: args.query, limit: limit, includeCollections: 1, includeGuids: 1 })
                 .then(result => {
                     const rows = [];
-                    for (const hub of container(result).Hub || []) {
-                        if (searchTypes.indexOf(hub.type) >= 0)
-                            rows.push(...(hub.Metadata || []));
+                    for (const hub of records(container(result).Hub)) {
+                        if (!searchTypes.includes(hub.type)) continue;
+                        for (const raw of records(hub.Metadata)) {
+                            if (!itemKey(raw.ratingKey)) continue;
+                            rows.push(item(raw));
+                            if (rows.length >= limit) break;
+                        }
+                        if (rows.length >= limit) break;
                     }
-                    return { items: rows.slice(0, limit).map(item), cursor: null, exhausted: true };
+                    return { items: rows, cursor: null, exhausted: true };
                 });
         },
         suggestions: (args, host) => {
@@ -741,19 +839,20 @@ export function createSource(configuration, sourceHost) {
             return request(host, 'GET', '/hubs', { count: limit }).then(result => {
                 const rows = [];
                 const seen = new Set();
-                for (const hub of container(result).Hub || []) {
+                for (const hub of records(container(result).Hub)) {
                     const identity = String(hub.hubIdentifier || '') + ' ' + String(hub.key || '');
                     if (!['movie', 'show'].includes(hub.type)
                         || /continue|on.?deck|in.?progress|recently.?viewed/i.test(identity))
                         continue;
-                    for (const raw of hub.Metadata || []) {
-                        if (!['movie', 'show'].includes(raw.type) || !raw.ratingKey || seen.has(String(raw.ratingKey))
+                    for (const raw of records(hub.Metadata)) {
+                        const id = itemKey(raw.ratingKey);
+                        if (!['movie', 'show'].includes(raw.type) || !id || seen.has(id)
                             || isFalse(raw.accessible) || isTrue(raw.unavailable) || isTrue(raw.deleted)
                             || raw.source && raw.source !== library
                             || raw.machineIdentifier && raw.machineIdentifier !== serverId
                             || raw.key && !/^\/library\/metadata\//.test(raw.key))
                             continue;
-                        seen.add(String(raw.ratingKey));
+                        seen.add(id);
                         rows.push(item(raw));
                         if (rows.length === limit)
                             return { items: rows, cursor: null, exhausted: true };
@@ -808,7 +907,7 @@ export function createSource(configuration, sourceHost) {
         },
         details: (args, host) => request(host, 'GET', metadata(args.itemId), { includeMarkers: 1, includeGuids: 1 })
             .then(result => {
-                const raw = (container(result).Metadata || [])[0];
+                const raw = metadataRow(result, args.itemId);
                 if (!raw)
                     throw new Error('http_404');
                 return { item: item(raw) };
@@ -834,7 +933,7 @@ export function createSource(configuration, sourceHost) {
             if (code(error) !== 'http_404')
                 throw error;
             return request(host, 'GET', metadata(args.itemId)).then(result => {
-                const raw = (container(result).Metadata || [])[0] || {};
+                const raw = metadataRow(result, args.itemId) || {};
                 const show = raw.type === 'episode' ? raw.grandparentRatingKey
                     : raw.type === 'season' ? raw.parentRatingKey : '';
                 return show ? list(host, metadata(String(show)) + '/similar', args)
@@ -853,7 +952,10 @@ export function createSource(configuration, sourceHost) {
             if (!key)
                 return {};
             const titles = path => request(host, 'GET', '/library/sections/' + key + path)
-                .then(result => (container(result).Directory || []).map(d => String(d.title)), () => []);
+                .then(result => records(container(result).Directory).map(d => d.title).filter(title => typeof title === 'string'), error => {
+                    if (code(error) !== 'http_404') throw error;
+                    return [];
+                });
             // The filters Plex answers; Spool offers only these. Resolution and
             // HDR belong to a movie's media, not to a show as a whole.
             const supported = ['filters:IsPlayed', 'filters:IsUnplayed', 'filters:IsResumable', 'genres', 'years',
@@ -869,19 +971,22 @@ export function createSource(configuration, sourceHost) {
             const positionMs = milliseconds(args.positionTicks);
             return request(host, 'GET', metadata(args.itemId), { includeMarkers: 1,
                 includeIndexes: args.videoPreviews ? 1 : undefined }).then(result => {
-                const raw = (container(result).Metadata || [])[0];
+                const raw = metadataRow(result, args.itemId);
                 if (!raw)
                     throw new Error('playback_unavailable');
-                const media = raw.Media || [];
-                const index = args.variantId ? media.findIndex(m => String(m.id) === args.variantId) : 0;
-                if (index < 0 || !media[index])
+                const media = asArray(raw.Media);
+                const identified = value => isRecord(value) && itemKey(value.id) !== undefined;
+                let index = args.variantId ? media.findIndex(value => identified(value) && itemKey(value.id) === args.variantId)
+                    : media.findIndex(value => identified(value) && asArray(value.Part).length === 1 && partAvailable(value.Part[0]));
+                if (index < 0 && !args.variantId) index = media.findIndex(identified);
+                if (index < 0)
                     throw new Error('selected_variant_unavailable');
                 const selected = media[index];
-                const parts = selected.Part || [];
+                const parts = asArray(selected.Part);
                 if (parts.length > 1)
                     throw new Error('multipart_playback_unsupported');
                 const part = parts[0];
-                if (!part || !/^\/library\/parts\//.test(part.key || '') || part.exists === false || part.accessible === false)
+                if (!partAvailable(part))
                     throw new Error('selected_variant_unplayable');
                 const plan = playbackPlan(selected, args, known.some(c => c.uri === server && c.local), raw.type !== 'track');
                 if (plan.bitrateKbps < 1)
@@ -890,7 +995,7 @@ export function createSource(configuration, sourceHost) {
                 const kind = raw.type === 'track' ? 'music' : 'video';
                 const endpoint = '/' + kind + '/:/transcode/universal/';
                 const parameters = {
-                    path: metadata(String(raw.ratingKey)), mediaIndex: index, partIndex: 0, protocol: 'hls',
+                    path: metadata(args.itemId), mediaIndex: index, partIndex: 0, protocol: 'hls',
                     hasMDE: 1, fastSeek: 1, directPlay: 0, directStream: plan.directStream,
                     directStreamAudio: plan.directStream, videoQuality: 100, maxVideoBitrate: plan.bitrateKbps,
                     audioBitrate: kind === 'music' ? Math.min(320, plan.bitrateKbps) : undefined,
@@ -903,22 +1008,29 @@ export function createSource(configuration, sourceHost) {
                     parameters['X-Plex-Client-Profile-Extra'] =
                         'add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value='
                         + plan.height + '&isRequired=true)';
-                // Sidecar subtitles have no index in the file: number them past
-                // any it could have, and give mpv the file to fetch.
-                let sidecars = 0;
-                const mapStream = rawStream => {
-                    const mapped = stream(rawStream);
-                    if (!mapped.external)
-                        return mapped;
-                    return Object.assign(mapped, { index: 10000 + sidecars++,
-                        url: /^\/library\/streams\/\d+/.test(String(rawStream.key)) ? server + rawStream.key : undefined });
-                };
+                function streams(outputPart) {
+                    const rawStreams = records(outputPart.Stream);
+                    const mapped = rawStreams.map(stream);
+                    const embedded = new Set(mapped.filter(value => !value.external).map(value => value.index));
+                    let sidecarIndex = 10000;
+                    return mapped.filter((value, i) => {
+                        if (!value.external) return value.type;
+                        const path = resourcePath(rawStreams[i].key, /^\/library\/streams\/\d+(?:\.[a-z0-9]{1,12})?$/i);
+                        if (!path) return false;
+                        while (embedded.has(sidecarIndex)) ++sidecarIndex;
+                        value.index = sidecarIndex++;
+                        value.url = server + path;
+                        return true;
+                    });
+                }
                 function resolved(outputPart, method, outputBitrate) {
                     const bitrate = Number(outputBitrate) * 1000;
                     const delivery = method === 'DirectPlay' ? plan.delivery
                         : Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 1000000000000 ? { bitrate: bitrate } : undefined;
-                    sessions[session] = { itemId: String(raw.ratingKey), method: method,
-                        duration: raw.duration || selected.duration, partId: part.id, endpoint: endpoint };
+                    const duration = [raw.duration, selected.duration, part.duration]
+                        .find(value => ticks(value) !== undefined && Number(value) > 0);
+                    sessions.set(session, { itemId: args.itemId, method: method,
+                        duration: duration, partId: itemKey(part.id), endpoint: endpoint });
                     return {
                         url: method === 'DirectPlay' ? partUrl(part.key) : server + endpoint + 'start.m3u8?' + query(parameters),
                         headers: { 'X-Plex-Token': token, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
@@ -926,8 +1038,8 @@ export function createSource(configuration, sourceHost) {
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
                         source: plan.source, delivery: delivery,
                         timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
-                        container: method === 'DirectPlay' ? selected.container || '' : 'mpegts',
-                        streams: (outputPart.Stream || []).map(mapStream).filter(s => s.type), segments: segments(raw),
+                        container: method === 'DirectPlay' ? selected.container || part.container || '' : 'mpegts',
+                        streams: streams(outputPart), segments: segments(raw),
                         trickplay: args.videoPreviews && kind === 'video' ? trickplay(part, server, { 'X-Plex-Token': token }) : undefined
                     };
                 }
@@ -942,20 +1054,20 @@ export function createSource(configuration, sourceHost) {
                     if (['generalDecisionCode', 'mdeDecisionCode', 'transcodeDecisionCode']
                         .some(key => Number(box[key]) >= 2000))
                         throw new Error('transcode_unavailable');
-                    const output = ((((box.Metadata || [])[0] || {}).Media) || [])[0];
-                    const outputPart = output && (output.Part || [])[0];
+                    const output = asArray((asArray(box.Metadata)[0] || {}).Media)[0];
+                    const outputPart = output && asArray(output.Part)[0];
                     if (!outputPart)
                         throw new Error('transcode_unavailable');
-                    const outputVideo = (outputPart.Stream || []).find(s => s.streamType === 1);
-                    const videoDecision = outputVideo && outputVideo.decision;
-                    const copied = videoDecision === 'copy' || outputPart.decision === 'copy';
+                    const outputVideo = records(outputPart.Stream).find(s => s.streamType === 1 || s.streamType === '1');
+                    const videoDecision = outputVideo && (outputVideo.decision || outputPart.decision);
+                    const copied = videoDecision === 'copy';
                     // Remuxing is a preference, not permission to lose original
                     // quality. The Chrome profile can re-encode a compatible
                     // HEVC source even when copying was permitted; keep the
                     // original that already satisfies the actual device limits.
-                    if (plan.directStream && outputVideo && !copied)
+                    if (plan.directStream && videoDecision === 'transcode')
                         return resolved(part, 'DirectPlay');
-                    if (!outputVideo || outputPart.decision === 'directplay')
+                    if (!['copy', 'transcode'].includes(videoDecision) || outputPart.decision === 'directplay')
                         throw new Error('transcode_unavailable');
                     if (Number(output.bitrate) * 1000 > plan.ceiling || plan.height
                         && Number((outputVideo && outputVideo.height) || output.height) > plan.height)
@@ -963,7 +1075,7 @@ export function createSource(configuration, sourceHost) {
                     if (!plan.directStream && copied)
                         throw new Error('quality_unavailable');
                     if (args.restrictVideoCodecs && outputVideo && (args.videoCodecs || [])
-                        .map(c => String(c).toLowerCase()).indexOf(String(outputVideo.codec || '').toLowerCase()) < 0)
+                        .map(c => String(c).trim().toLowerCase()).indexOf(String(outputVideo.codec || '').toLowerCase()) < 0)
                         throw new Error('unsupported_transcode_codec');
                     return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate);
                 });
@@ -972,14 +1084,12 @@ export function createSource(configuration, sourceHost) {
         speedTest: (args, host) => {
             if (capabilities['speedTest'] !== true)
                 throw new Error('unsupported_capability');
-            const probeHeaders = headers(device, token);
-            delete probeHeaders.Accept;
             const seen = new Set();
             let probes = 0;
             let failure = null;
             return request(host, 'GET', '/library/sections').then(result => {
                 const types = { movie: 1, show: 4, artist: 10 };
-                const libraries = (container(result).Directory || []).filter(d => types[d.type]).slice(0, 8);
+                const libraries = directories(result).filter(d => Object.prototype.hasOwnProperty.call(types, d.type)).slice(0, 8);
                 function find(index) {
                     if (index >= libraries.length || probes >= 3)
                         throw failure || new Error('speed_test_unavailable');
@@ -987,14 +1097,13 @@ export function createSource(configuration, sourceHost) {
                     return request(host, 'GET', '/library/sections/' + segment(String(library.key)) + '/all',
                         { type: types[library.type], 'X-Plex-Container-Start': 0, 'X-Plex-Container-Size': 32 }).then(result => {
                         const candidates = [];
-                        for (const row of container(result).Metadata || []) {
-                            for (const media of row.Media || []) {
-                                for (const part of media.Part || []) {
-                                    if (Number(part.size) >= 4 * 1024 * 1024 && part.exists !== false
-                                        && part.accessible !== false && /^\/library\/parts\//.test(part.key || '')
-                                        && !seen.has(part.key)) {
-                                        seen.add(part.key);
-                                        candidates.push(part.key);
+                        for (const row of records(container(result).Metadata)) {
+                            for (const media of records(row.Media)) {
+                                for (const part of records(media.Part)) {
+                                    const path = partPath(part.key);
+                                    if (partAvailable(part) && Number(part.size) >= 4 * 1024 * 1024 && !seen.has(path)) {
+                                        seen.add(path);
+                                        candidates.push(path);
                                     }
                                 }
                             }
@@ -1005,8 +1114,10 @@ export function createSource(configuration, sourceHost) {
                             if (probes >= 3)
                                 throw failure || new Error('speed_test_unavailable');
                             ++probes;
-                            return host.speedTest({ url: partUrl(candidates[candidate]), headers: probeHeaders,
-                                range: true }).then(value => value, error => {
+                            const probeHeaders = headers(device, token);
+                            delete probeHeaders.Accept;
+                            return transport(() => host.speedTest({ url: partUrl(candidates[candidate]), headers: probeHeaders,
+                                range: true })).catch(error => {
                                 // A different part can be usable when one file is missing,
                                 // denied, or cannot supply a valid range. Never retry a URL,
                                 // account denial, transport failure, or cancelled operation.
@@ -1023,22 +1134,25 @@ export function createSource(configuration, sourceHost) {
             });
         },
         segments: (args, host) => request(host, 'GET', metadata(args.itemId), { includeMarkers: 1 })
-            .then(result => ({ segments: segments((container(result).Metadata || [])[0]) })),
+            .then(result => ({ segments: segments(metadataRow(result, args.itemId)) })),
         report: (args, host) => {
-            const state = { start: 'playing', progress: args.paused ? 'paused' : 'playing', stop: 'stopped' }[args.event];
-            if (!state)
+            if (!['start', 'progress', 'stop'].includes(args.event))
                 throw new Error('invalid_report');
-            const playback = sessions[args.playSessionId] || {};
+            const state = args.event === 'stop' ? 'stopped' : args.event === 'progress' && args.paused ? 'paused' : 'playing';
+            const playback = sessions.get(args.playSessionId) || {};
             if (playback.itemId && playback.itemId !== args.itemId)
                 throw new Error('invalid_report');
             const positionMs = milliseconds(args.positionTicks);
-            if (args.event !== 'stop')
+            if (args.event === 'start') reportingSession = args.playSessionId;
+            const managesQueue = reportingSession === undefined || reportingSession === args.playSessionId;
+            if (args.event !== 'stop' && managesQueue)
                 queueReporter.update(args.queue, args.queueIndex);
+            if (args.event === 'stop' && playback.stopping) return playback.stopping;
             const timeline = args.event === 'stop' && playback.timelineStopped ? Promise.resolve({})
                 : request(host, 'GET', '/:/timeline', Object.assign({ ratingKey: args.itemId,
                     key: metadata(args.itemId), state: state, time: positionMs,
                     duration: playback.duration, partID: playback.partId,
-                    'X-Plex-Session-Identifier': args.playSessionId }, queueReporter.timeline(args.itemId))).then(() => {
+                    'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(() => {
                     if (args.event === 'start')
                         playback.started = true;
                     if (args.event === 'stop')
@@ -1047,7 +1161,10 @@ export function createSource(configuration, sourceHost) {
                 });
             if (args.event !== 'stop')
                 return timeline;
-            queueReporter.stop();
+            if (managesQueue) {
+                queueReporter.stop();
+                reportingSession = null;
+            }
             const transcode = (playback.method || args.playMethod) === 'Transcode'
                 || (playback.method || args.playMethod) === 'DirectStream';
             const stop = () => {
@@ -1065,10 +1182,14 @@ export function createSource(configuration, sourceHost) {
                     playback.transcodeStopped = true;
                 });
             };
-            return timeline.then(() => stop().then(() => {
-                delete sessions[args.playSessionId];
+            playback.stopping = timeline.then(() => stop().then(() => {
+                sessions.delete(args.playSessionId);
                 return {};
-            }), error => stop().then(() => { throw error; }, () => { throw error; }));
+            }), error => stop().then(() => { throw error; }, () => { throw error; })).then(result => result, error => {
+                playback.stopping = null;
+                throw error;
+            });
+            return playback.stopping;
         },
 
         favorite: (args, host) => request(host, 'PUT', '/:/rate', { key: args.itemId, identifier: library,
@@ -1085,7 +1206,8 @@ export function createSource(configuration, sourceHost) {
                 return request(host, 'GET', '/:/progress', { key: args.itemId, identifier: library, time: time,
                     state: 'stopped' }).then(() => ({}));
             return request(host, 'GET', metadata(args.itemId)).then(result => {
-                const raw = (container(result).Metadata || [])[0] || {};
+                const raw = metadataRow(result, args.itemId);
+                if (!raw) throw new Error('http_404');
                 return request(host, 'GET', Number(raw.viewCount) > 0 ? '/:/scrobble' : '/:/unscrobble',
                     { key: args.itemId, identifier: library });
             }).then(() => ({}));
@@ -1167,14 +1289,11 @@ export function createSource(configuration, sourceHost) {
                     ? '/library/sections/' + segment(String(raw.librarySectionID)) + '/collections' : '/playlists',
                 { playlistType: collections ? undefined : args.playlistType || 'video', smart: 0,
                     'X-Plex-Container-Start': first, 'X-Plex-Container-Size': limit }).then(result => {
-                    const box = container(result);
-                    const rows = box.Metadata || box.Directory || [];
-                    const exhausted = rows.length === 0 || (Number.isSafeInteger(box.totalSize)
-                        ? first + rows.length >= box.totalSize : rows.length < limit);
-                    return { items: rows.filter(row => writable(row) && !denied.has('edit:' + row.ratingKey)
+                    const window = pageWindow(result, first, limit);
+                    return { items: window.rows.filter(row => writable(row) && !denied.has('edit:' + row.ratingKey)
                         && (!collections || !row.subtype || row.subtype === raw.type))
                         .map(row => ({ id: String(row.ratingKey), title: row.title || '' })),
-                    cursor: exhausted ? null : String(first + rows.length), exhausted: exhausted };
+                    cursor: window.cursor, exhausted: window.exhausted };
                 });
             });
         },
@@ -1189,8 +1308,8 @@ export function createSource(configuration, sourceHost) {
             home.stop();
             queueReporter.stop();
             remote.stop();
-            if (disconnect)
-                disconnect();
+            sessions.clear();
+            closeSocket();
             return {};
         }
     };

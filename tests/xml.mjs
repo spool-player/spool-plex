@@ -14,10 +14,14 @@ export function run() {
         'quoted attributes and built-in/numeric entities decode without changing identity');
     check(root.children[0].attributes.__proto__ === 'safe' && root.children[1].text === 'x < y' + String.fromCodePoint(0x1f600),
         'attribute names cannot alter object prototypes; text and supplementary codepoints survive');
+    const normalized = parseXml('<?xml version="1.0" standalone="yes"?><x a="a\r\nb">one\rtwo\r\nthree</x>');
+    check(normalized.attributes.a === 'a b' && normalized.text === 'one\ntwo\nthree', 'XML normalizes line endings before attributes and text');
     ['<!DOCTYPE x><x/>', '<!DOCTYPE x [<!ENTITY a "secret">]><x>&a;</x>', '<x a="&file;"/>', '<x>&bogus;</x>',
         '<x a="&#0;"/>', '<x a="&#xD800;"/>', '<x>&#1114112;</x>', '<x a="unclosed/>', '<x a="<y"/>',
         '<x><y></x></y>', '<x/><y/>', '<x a="1" a="2"/>', '<x a="1"b="2"/>', '<x>', '<x/>tail',
-        '<x><!-- bad--comment --></x>', '<x>]]></x>', '<x><?other x?></x>', '<x>&amp</x>', '<x>\u0001</x>']
+        '<x><!-- bad--comment --></x>', '<x>]]></x>', '<x><?other x?></x>', '<x>&amp</x>', '<x>\u0001</x>',
+        '<?xml version="1.0" standalone="maybe"?><x/>', '<?xml version="1.0" encoding="utf-8" encoding="utf-8"?><x/>',
+        '<?xml version="1.0" standalone="yes" encoding="utf-8"?><x/>']
         .forEach(rejected);
     parseXml('<x>' + '<n/>'.repeat(511) + '</x>');
     rejected('<x>' + '<n/>'.repeat(512) + '</x>');

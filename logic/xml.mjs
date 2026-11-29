@@ -38,6 +38,7 @@ export function parseXml(source) {
         bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
         if (bytes > 262144) invalid();
     }
+    source = source.replace(/\r\n?/g, '\n');
     let offset = source[0] === '\ufeff' ? 1 : 0;
     let count = 0;
     let root = null;
@@ -56,7 +57,8 @@ export function parseXml(source) {
     // XML declaration is the only processing instruction accepted.
     if (source.slice(offset, offset + 5) === '<?xml') {
         const end = source.indexOf('?>', offset + 5);
-        if (end < 0 || !/^<\?xml\s+version\s*=\s*(['"])1\.[01]\1(?:\s+(?:encoding|standalone)\s*=\s*(['"])[A-Za-z0-9._-]+\2)*\s*\?>$/.test(source.slice(offset, end + 2))) invalid();
+        const declaration = /^<\?xml[\t\n ]+version[\t\n ]*=[\t\n ]*(['"])1\.[01]\1(?:[\t\n ]+encoding[\t\n ]*=[\t\n ]*(['"])[A-Za-z][A-Za-z0-9._-]*\2)?(?:[\t\n ]+standalone[\t\n ]*=[\t\n ]*(['"])(?:yes|no)\3)?[\t\n ]*\?>$/;
+        if (end < 0 || !declaration.test(source.slice(offset, end + 2))) invalid();
         offset = end + 2;
     }
     while (offset < source.length) {

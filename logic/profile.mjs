@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { finiteNumber, ticks } from './items.mjs';
+import { asArray, finiteNumber, records, ticks } from './items.mjs';
 
 // Match Spool's first-party quality precedence, then express it in Plex's units.
 export function maxBitrate(context, local) {
@@ -32,8 +32,8 @@ function wholeNumber(value, maximum = 2147483647) {
 }
 
 export function playbackPlan(media, context, local, isVideo = true) {
-    const part = (media.Part || [])[0] || {};
-    const video = (part.Stream || []).find(s => s.streamType === 1);
+    const part = asArray(media.Part)[0] || {};
+    const video = records(part.Stream).find(s => s.streamType === 1 || s.streamType === '1');
     const codec = String((video && video.codec) || media.videoCodec || '').toLowerCase();
     const height = wholeNumber((video && video.height) || media.height);
     const bitrate = wholeNumber(Number(media.bitrate) * 1000, 1000000000000);

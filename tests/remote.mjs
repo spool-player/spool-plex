@@ -44,7 +44,8 @@ function fixture(configuration, offered) {
         + '" time="' + state.time + '" duration="' + state.duration + '" playQueueID="' + state.queue
         + '" playQueueVersion="' + state.version + '" playQueueItemID="' + state.entry
         + '" controllable="' + state.controls + '" mediaIndex="' + state.mediaIndex
-        + '" subtitleStreamID="904" audioStreamID="901"/></MediaContainer>';
+        + '"' + (state.partId ? ' partId="' + state.partId + '"' : '')
+        + ' subtitleStreamID="904" audioStreamID="901"/></MediaContainer>';
     const host = { device: { id: 'self', name: 'Spool fixture' }, capabilities: offered || capabilities, emit: () => {},
         http: (url, options) => {
             const base = /^(https?:\/\/[^/]+)/.exec(url)[1];
@@ -190,8 +191,16 @@ export function run() {
         f.state.mediaIndex = 99;
         return readState();
     }).then(snapshot => {
-        check(snapshot.preview === undefined, 'an unknown remote variant cannot borrow an index');
+        check(snapshot.preview === undefined && !snapshot.audioTracks.length && !snapshot.subtitleTracks.length,
+            'an unknown remote variant cannot borrow an index or another variant’s tracks');
         f.state.mediaIndex = 0;
+        f.state.partId = '99';
+        return readState();
+    }).then(snapshot => {
+        check(!snapshot.preview && !snapshot.audioTracks.length && !snapshot.subtitleTracks.length
+            && !snapshot.commands.includes('audioTrack') && snapshot.commands.includes('pause'),
+            'an unknown part omits track selection and retains authenticated transport controls');
+        f.state.partId = '1';
         return readState();
     }).then(() => {
         return invoke({ action: 'subtitleTrack', trackId: null });

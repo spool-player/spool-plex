@@ -2,19 +2,29 @@
 // PMS protocol: python-plexapi/plexapi/playqueue.py (create, get, addItem,
 // moveItem, removeItem). Directory append is an optimization, verified below;
 // the documented library UUID single-item URI remains the fallback.
+import { container as box, isRecord, records } from './items.mjs';
 const maximumItems = 10000;
 const maximumUrl = 8192;
 const stale = 'queue_generation_changed';
 
 function fail() { throw new Error('queue_unavailable'); }
 function text(value) { return value === undefined || value === null ? '' : String(value); }
-function box(result) { return result && result.MediaContainer || {}; }
 function same(a, b) {
     return a.length === b.length && a.every((row, index) =>
         row.itemId === b[index].itemId && row.pmsId === b[index].pmsId);
 }
 export function directory(items) {
     return 'library:///directory/' + encodeURIComponent('/library/metadata/' + items.map(row => row.itemId).join(','));
+}
+
+export function queueWindow(data, maximum) {
+    const rows = data.Metadata === undefined ? [] : data.Metadata;
+    const total = data.playQueueTotalCount;
+    // PMS omits the total and rows after the final entry is removed.
+    const empty = total === undefined && (data.size === 0 || data.size === '0');
+    const count = empty ? 0 : typeof total === 'string' && /^\d+$/.test(total) ? Number(total) : total;
+    return Array.isArray(rows) && Number.isInteger(count) && count >= 0 && count <= maximum
+        && rows.length === count && rows.every(isRecord) ? rows : null;
 }
 
 /** request MUST use the source host, and MUST NOT retry a mutation at another
@@ -57,15 +67,8 @@ export function createPlayQueueReporter(options) {
     function decode(result, previous) {
         const data = box(result);
         const id = text(data.playQueueID);
-        const metadata = data.Metadata || [];
-        // PMS omits both TotalCount and Metadata after the last occurrence is
-        // removed. Only its explicit empty window acknowledges that state;
-        // missing counts on a nonempty/truncated window still fail closed.
-        const empty = data.playQueueTotalCount === undefined && (data.size === 0 || data.size === '0')
-            && Array.isArray(metadata) && metadata.length === 0;
-        const count = empty ? 0 : Number(data.playQueueTotalCount);
-        if (!/^\d+$/.test(id) || !Number.isInteger(count) || count < 0 || count > maximumItems
-                || !Array.isArray(metadata) || metadata.length !== count)
+        const metadata = queueWindow(data, maximumItems);
+        if (!/^\d+$/.test(id) || !metadata)
             fail();
         const known = new Map((previous ? previous.rows : []).map(row => [row.pmsId, row]));
         const seen = new Set();
@@ -172,12 +175,12 @@ export function createPlayQueueReporter(options) {
             return request(epoch, 'GET', '/library/metadata/' + ids.join(',')).then(result => {
                 check(epoch);
                 const data = box(result);
-                const entries = data.Metadata || [];
+                const entries = records(data.Metadata);
                 const needsSections = entries.some(row => !row.librarySectionUUID && !data.librarySectionUUID);
                 const sectionRequest = needsSections && !sections
                     ? request(epoch, 'GET', '/library/sections').then(answer => {
                         check(epoch);
-                        sections = new Map((box(answer).Directory || []).map(row => [text(row.key), text(row.uuid)]));
+                        sections = new Map(records(box(answer).Directory).map(row => [text(row.key), text(row.uuid)]));
                     }) : Promise.resolve();
                 return sectionRequest.then(() => {
                     check(epoch);

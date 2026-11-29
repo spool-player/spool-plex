@@ -8,8 +8,16 @@ const types = {
 
 export const collectionTypes = { movie: 'movies', show: 'tvshows', artist: 'music', photo: 'photos' };
 
+export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+export const asArray = value => Array.isArray(value) ? value : [];
+export const records = value => asArray(value).filter(isRecord);
+export const plexFlag = value => value === true || value === 1 || value === '1';
+export const plexFalse = value => value === false || value === 0 || value === '0';
+
 // Plex counts milliseconds; Spool counts 100 ns ticks as decimal strings.
 export function ticks(milliseconds) {
+    if (typeof milliseconds !== 'number' && !(typeof milliseconds === 'string' && /^\d+$/.test(milliseconds)))
+        return undefined;
     const value = Number(milliseconds);
     return Number.isSafeInteger(value) && value >= 0 && value <= 922337203685477
         ? (value === 0 ? '0' : String(value) + '0000') : undefined;
@@ -29,17 +37,40 @@ export function milliseconds(ticksValue) {
 }
 
 function date(seconds) {
-    return Number(seconds) > 0 ? new Date(Number(seconds) * 1000).toISOString() : '';
+    const time = finiteNumber(seconds) * 1000;
+    return time > 0 && time <= 8640000000000000 ? new Date(time).toISOString() : '';
 }
 
-function key(value) {
-    return value === undefined || value === null || value === '' ? undefined : String(value);
+export function key(value) {
+    return typeof value === 'string' && value ? value : Number.isSafeInteger(value) && value >= 0 ? String(value) : undefined;
 }
+
+// Keep server-relative paths within their Plex route and use our token header,
+// even when the server includes a token query parameter in a resource key.
+export function resourcePath(value, route) {
+    if (typeof value !== 'string' || /[\\#\x00-\x20\x7f]/.test(value)) return '';
+    const split = value.indexOf('?');
+    const path = split < 0 ? value : value.slice(0, split);
+    if (!route.test(path)) return '';
+    try {
+        const decoded = decodeURIComponent(path);
+        if (/[\\?#\x00-\x1f\x7f]/.test(decoded) || /(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)) return '';
+        if (split < 0) return path;
+        const query = value.slice(split + 1).split('&').filter(parameter =>
+            decodeURIComponent(parameter.split('=')[0]).toLowerCase() !== 'x-plex-token').join('&');
+        return query ? path + '?' + query : path;
+    } catch (error) {
+        return '';
+    }
+}
+
+export const partPath = value => resourcePath(value, /^\/library\/parts\/[^/]/);
+export const partAvailable = part => isRecord(part) && partPath(part.key) && !plexFalse(part.exists) && !plexFalse(part.accessible);
 
 const guids = { imdb: 'Imdb', tmdb: 'Tmdb', tvdb: 'Tvdb' };
 function externalIds(raw) {
     const ids = {};
-    for (const guid of raw.Guid || []) {
+    for (const guid of records(raw.Guid)) {
         const match = /^(imdb|tmdb|tvdb):\/\/([^/?#]+)/i.exec(String(guid.id || ''));
         if (match)
             ids[guids[match[1].toLowerCase()]] = match[2];
@@ -57,14 +88,15 @@ function externalIds(raw) {
 }
 
 export function finiteNumber(value) {
+    if (typeof value !== 'number' && typeof value !== 'string') return 0;
     const number = Number(value);
     return Number.isFinite(number) && number >= 0 ? number : 0;
 }
 
 function range(raw) {
-    if (raw.DOVIPresent)
+    if (plexFlag(raw.DOVIPresent))
         return 'DOVI';
-    return { smpte2084: 'HDR10', 'arib-std-b67': 'HLG' }[raw.colorTrc] || '';
+    return raw.colorTrc === 'smpte2084' ? 'HDR10' : raw.colorTrc === 'arib-std-b67' ? 'HLG' : '';
 }
 
 export function stream(raw) {
@@ -72,24 +104,26 @@ export function stream(raw) {
     const hdr = range(raw);
     return {
         // Sidecar subtitles have no index in the file.
-        index: Number.isInteger(raw.index) ? raw.index : -1, type: type, codec: raw.codec || '',
+        index: ((typeof raw.index === 'string' && /^\d+$/.test(raw.index)) || typeof raw.index === 'number')
+            && Number.isSafeInteger(Number(raw.index)) && Number(raw.index) >= 0 ? Number(raw.index) : -1,
+        type: type, codec: raw.codec || '',
         profile: raw.profile || '', language: raw.languageTag || raw.languageCode || '',
         title: raw.extendedDisplayTitle || raw.displayTitle || raw.title || '',
         width: finiteNumber(raw.width), height: finiteNumber(raw.height), frameRate: finiteNumber(raw.frameRate),
         bitrate: finiteNumber(Number(raw.bitrate) * 1000), bitDepth: finiteNumber(raw.bitDepth), channels: finiteNumber(raw.channels),
         sampleRate: finiteNumber(raw.samplingRate), range: type === 'Video' ? (hdr ? 'HDR' : 'SDR') : '',
-        rangeType: type === 'Video' ? hdr || 'SDR' : '', default: Boolean(raw.default), forced: Boolean(raw.forced),
-        external: Boolean(raw.key), interlaced: raw.scanType === 'interlaced'
+        rangeType: type === 'Video' ? hdr || 'SDR' : '', default: plexFlag(raw.default), forced: plexFlag(raw.forced),
+        external: type === 'Subtitle' && typeof raw.key === 'string' && Boolean(raw.key), interlaced: raw.scanType === 'interlaced'
     };
 }
 
 // Only the file name leaves the server: full paths reveal its layout.
 function variant(raw) {
-    const part = (raw.Part || [])[0] || {};
+    const part = records(raw.Part)[0] || {};
     const size = typeof part.size === 'string' && /^(0|[1-9][0-9]*)$/.test(part.size)
         && (part.size.length < 19 || part.size.length === 19 && part.size <= '9223372036854775807')
         ? part.size : Number.isSafeInteger(part.size) && part.size >= 0 ? String(part.size) : undefined;
-    const streams = (part.Stream || []).map(stream).filter(s => s.type);
+    const streams = records(part.Stream).map(stream).filter(s => s.type);
     const video = streams.find(s => s.type === 'Video');
     // Library rows commonly advertise video analysis only on Media, without
     // detailed Part.Stream entries. Keep that source analysis in the menu.
@@ -100,7 +134,7 @@ function variant(raw) {
         streams.unshift(stream({ streamType: 1, codec: raw.videoCodec, width: raw.width, height: raw.height }));
     }
     return {
-        id: String(raw.id), label: [raw.videoResolution && raw.videoResolution.toUpperCase(), raw.editionTitle]
+        id: key(raw.id), label: [typeof raw.videoResolution === 'string' && raw.videoResolution.toUpperCase(), raw.editionTitle]
             .filter(Boolean).join(' · '),
         container: raw.container || part.container || '', filename: String(part.file || '').split(/[\\/]/).pop(),
         sizeBytes: size, bitrate: finiteNumber(Number(raw.bitrate) * 1000),
@@ -115,7 +149,7 @@ function people(raw) {
     // kind of credit, so their other work can be listed from it.
     for (const [field, type, filter] of [['Director', 'Director', 'director'], ['Writer', 'Writer', 'writer'],
         ['Role', 'Actor', 'actor']]) {
-        for (const person of raw[field] || []) {
+        for (const person of records(raw[field])) {
             if (person.id !== undefined && section)
                 list.push({ id: section + '/' + filter + '/' + person.id, name: person.tag || '', type: type,
                     role: person.role || '', imageTag: person.thumb || '' });
@@ -125,10 +159,10 @@ function people(raw) {
 }
 
 export function item(raw) {
-    const id = key(raw.ratingKey);
+    const id = raw && key(raw.ratingKey);
     if (!id)
         throw new Error('missing_id');
-    const type = types[raw.type] || 'Folder';
+    const type = typeof raw.type === 'string' && Object.prototype.hasOwnProperty.call(types, raw.type) ? types[raw.type] : 'Folder';
     const episode = raw.type === 'episode';
     const season = raw.type === 'season';
     const track = raw.type === 'track';
@@ -152,41 +186,60 @@ export function item(raw) {
         albumArtist: track ? raw.grandparentTitle || '' : raw.type === 'album' ? raw.parentTitle || '' : '',
         posterTag: raw.thumb || '', thumbTag: episode ? raw.thumb || '' : '',
         backdropTag: raw.art || raw.grandparentArt || '',
-        logoTag: ((raw.Image || []).find(image => image.type === 'clearLogo') || {}).url || '',
+        logoTag: (records(raw.Image).find(image => image.type === 'clearLogo') || {}).url || '',
         seriesPosterTag: episode ? raw.grandparentThumb || '' : season ? raw.parentThumb || '' : '',
         albumPosterTag: track ? raw.parentThumb || '' : '',
-        genres: (raw.Genre || []).map(genre => genre.tag), studios: raw.studio ? [raw.studio] : [],
+        genres: records(raw.Genre).map(genre => genre.tag).filter(tag => typeof tag === 'string' && tag),
+        studios: raw.studio ? [raw.studio] : [],
         officialRating: raw.contentRating || '', communityRating: finiteNumber(raw.audienceRating || raw.rating),
         criticRating: Math.round(finiteNumber(raw.rating) * 10), externalIds: externalIds(raw)
     };
     const credits = people(raw);
     if (credits.length > 0)
         result.people = credits;
-    if (raw.Media)
-        result.variants = raw.Media.map(variant);
+    if (Array.isArray(raw.Media))
+        result.variants = records(raw.Media).filter(media => key(media.id)).map(variant);
     return result;
 }
 
 export function container(result) {
-    return (result && result.MediaContainer) || {};
+    return result && isRecord(result.MediaContainer) ? result.MediaContainer : {};
+}
+
+export function itemRows(result) {
+    const box = container(result);
+    return Array.isArray(box.Metadata) ? box.Metadata : asArray(box.Directory);
+}
+
+export function pageWindow(result, first, limit) {
+    const rows = itemRows(result);
+    const size = container(result).totalSize;
+    const count = typeof size === 'string' && /^\d+$/.test(size) ? Number(size) : size;
+    const end = first + rows.length;
+    if (!Number.isSafeInteger(end)) throw new Error('invalid_cursor');
+    const total = Number.isSafeInteger(count) && count >= 0 && (rows.length ? count >= end : count <= first) ? count : null;
+    const exhausted = rows.length === 0 || (total !== null ? end >= total : rows.length < limit);
+    return { rows: records(rows).filter(row => key(row.ratingKey)), total: total, exhausted: exhausted,
+        cursor: exhausted ? null : String(end) };
 }
 
 export function page(result, first, limit) {
-    const box = container(result);
-    const rows = box.Metadata || box.Directory || [];
-    const total = Number.isSafeInteger(box.totalSize) ? box.totalSize : null;
-    const exhausted = rows.length === 0 || (total !== null ? first + rows.length >= total : rows.length < limit);
-    return { items: rows.filter(row => key(row.ratingKey)).map(item), total: total, exhausted: exhausted,
-        cursor: exhausted ? null : String(first + rows.length) };
+    const window = pageWindow(result, first, limit);
+    return { items: window.rows.map(item), total: window.total, exhausted: window.exhausted, cursor: window.cursor };
 }
 
 // Plex marks intros and credits on the item it describes.
 export function segments(raw) {
     const kinds = { intro: 'Intro', credits: 'Outro', commercial: 'Commercial' };
-    return ((raw && raw.Marker) || []).filter(marker => kinds[marker.type]).map(marker => ({
-        type: kinds[marker.type], startTicks: ticks(marker.startTimeOffset) || '0',
-        endTicks: ticks(marker.endTimeOffset) || '0'
-    }));
+    const result = [];
+    for (const marker of records(raw && raw.Marker)) {
+        if (!Object.prototype.hasOwnProperty.call(kinds, marker.type)) continue;
+        const start = ticks(marker.startTimeOffset);
+        const end = ticks(marker.endTimeOffset);
+        if (start !== undefined && end !== undefined && Number(marker.startTimeOffset) < Number(marker.endTimeOffset))
+            result.push({ type: kinds[marker.type], startTicks: start, endTicks: end });
+    }
+    return result;
 }
 
 // The server advertises BIF indexes on the original media part, not the

@@ -7,7 +7,8 @@ FocusScope {
     id: root
 
     property var provider
-    readonly property bool homeSupported: provider && provider.capabilities.accountActivation === true
+    readonly property bool homeSupported: !!provider && !!provider.capabilities
+                                          && provider.capabilities.accountActivation === true
     property var home: ({
                             available: false,
                             writable: false,
@@ -22,8 +23,10 @@ FocusScope {
     }
 
     function loadHome() {
-        if (homeSupported)
-            provider.request("homeSettings").then(result => home = result).catch(() => error = "Couldn't load Plex Home settings.")
+        if (!homeSupported)
+            return Promise.resolve()
+        return provider.request("homeSettings").then(result => home = result).catch(() => error
+                                                                                          = "Couldn't load Plex Home settings.")
     }
 
     function toggleAutomatic() {
@@ -33,13 +36,9 @@ FocusScope {
         error = ""
         provider.request("homeAutomaticSignIn", {
                              "enabled": !root.automaticSignIn
-                         }).then(() => {
-                             busy = false
-                             loadHome()
-                         }, () => {
-                             busy = false
+                         }).then(loadHome, () => {
                              error = "Couldn't change automatic sign-in."
-                         })
+                         }).then(() => busy = false)
     }
 
     Component.onCompleted: {
