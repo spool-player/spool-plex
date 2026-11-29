@@ -9,16 +9,17 @@ export function run() {
     let decisionCode = 1001;
     let outputBitrate = 4000;
     const calls = [];
+    const logs = [];
     const raw = { ratingKey: '1', type: 'movie', Media: [{ id: 10, container: 'mkv', bitrate: 12000, height: 1080,
         Part: [1, 2].map(id => ({ id: id, key: '/library/parts/' + id + '/file.mkv', size: 1234,
             Stream: [{ streamType: 1, codec: 'hevc', height: 1080 }] })) },
         { id: 11, container: 'mp4', Part: [{ id: 3, key: '/library/parts/3/file.mp4' }] }] };
-    const host = { device: { id: 'test' }, isLogEnabled: () => false, log: () => {}, http: (url, options) => {
+    const host = { device: { id: 'test' }, isLogEnabled: () => true, log: (level, message, fields) => logs.push([level, message, fields]), http: (url, options) => {
         calls.push({ url: url, options: options });
         const path = url.slice(origin.length).split('?')[0];
         let box = {};
         if (path === '/') box.allowDownload = permission;
-        else if (path === '/library/metadata/1') box.Metadata = [raw];
+        else if (path === '/library/metadata/1') box.Metadata = [null, { ratingKey: 'unrelated' }, raw];
         else if (path.endsWith('/decision')) box = { generalDecisionCode: decisionCode, Metadata: [{ Media: [{ bitrate: outputBitrate,
             Part: [{ decision: 'transcode', Stream: [{ streamType: 1, decision: 'transcode', codec: 'h264', height: 720 }] }] }] }] };
         else if (!path.endsWith('/stop')) throw new Error('unexpected_path');
@@ -52,6 +53,23 @@ export function run() {
     }).then(() => {
         decisionCode = 1001; outputBitrate = 6000;
         return fails(() => api.download(args, host), 'quality_unavailable');
+    }).then(() => {
+        outputBitrate = 4000;
+        raw.Media.unshift(null);
+        raw.Media[1].Part[0] = null;
+        raw.Media[1].Part[1].key += '?X-Plex-Token=secret';
+        return api.download({ itemId: '1', mode: 'original' }, host);
+    }).then(result => {
+        check(result.pick.choices.length === 2 && result.pick.choices[0].label.includes('Part 2 of 2'),
+            'missing array entries preserve the PMS part ordinal without producing blank choices');
+        return api.download({ itemId: '1', mode: 'original', variantId: '10', partId: '2' }, host);
+    }).then(result => {
+        check(!result.url.includes('secret') && result.headers['X-Plex-Token'] === 'secret', 'file key auth stays in the request header');
+        return api.download(args, host);
+    }).then(result => {
+        check(result.url.includes('mediaIndex=1') && result.url.includes('partIndex=1') && logs.length > 0
+            && !JSON.stringify(logs).includes('secret') && !JSON.stringify(logs).includes('X-Plex-Token'),
+            'the progressive plan uses raw ordinals and emits credential-free diagnostics');
     }).then(() => {
         permission = false;
         return fails(() => source().download(args, host), 'download_permission_denied');

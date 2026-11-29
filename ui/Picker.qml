@@ -1,16 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Spool
 
 Loader {
     id: picker
     property var provider
-    readonly property bool downloading: provider && String(provider.arguments.kind || "").indexOf("download") === 0
+    readonly property bool downloading: !!provider && !!provider.arguments && String(provider.arguments.kind || "").indexOf(
+                                            "download") === 0
     sourceComponent: downloading ? downloadPicker : actionPicker
     Component {
         id: downloadPicker
         FocusScope {
             id: downloadScope
+
+            function select(choice) {
+                if (choice && !choice.unavailable)
+                    picker.provider.complete({
+                                                 variantId: choice.variantId,
+                                                 partId: choice.partId
+                                             })
+            }
+
             Column {
                 id: downloadColumn
                 anchors.fill: parent
@@ -35,14 +47,10 @@ Loader {
                         highlighted: ListView.isCurrentItem && downloadChoices.activeFocus
                         label: modelData.label + (modelData.unavailable ? " · File unavailable on server" : "")
                         enabled: !modelData.unavailable
-                        onActivated: picker.provider.complete({
-                                                                  variantId: modelData.variantId,
-                                                                  partId: modelData.partId
-                                                              })
+                        onActivated: downloadScope.select(modelData)
                     }
                     function activate() {
-                        if (currentItem && currentItem.enabled)
-                            currentItem.activated()
+                        downloadScope.select(model[currentIndex])
                     }
                 }
             }

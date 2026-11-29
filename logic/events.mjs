@@ -2,18 +2,19 @@
 // Plex's notification socket, as Spool `changed` events. A library scan
 // sends a burst of timeline entries; they become one change a few seconds
 // after the burst, rather than one reload each.
+import { records } from './items.mjs';
 
 // Timeline states: 5 is an item finished processing, 9 one deleted.
 const settled = [5, 9];
 
 export function translate(message, emit, later) {
-    const box = message.NotificationContainer || {};
+    const box = message && message.NotificationContainer || {};
     if (box.type === 'timeline') {
-        if ((box.TimelineEntry || []).some(e => settled.indexOf(e.state) >= 0 || e.metadataState === 'deleted'))
+        if (records(box.TimelineEntry).some(e => settled.includes(Number(e.state)) || e.metadataState === 'deleted'))
             later();
     } else if (box.type === 'playing') {
         // Another client stopped playing: its position and watched state moved.
-        for (const session of box.PlaySessionStateNotification || []) {
+        for (const session of records(box.PlaySessionStateNotification)) {
             if (session.state === 'stopped' && session.ratingKey)
                 emit('changed', { itemId: String(session.ratingKey) });
         }
@@ -35,7 +36,7 @@ export function connect(host, url, headers) {
             pending = false;
             if (!stopped)
                 host.emit('changed', {});
-        });
+        }, () => { pending = false; });
     };
     function open() {
         if (stopped)
@@ -49,6 +50,7 @@ export function connect(host, url, headers) {
             failures = 0;
         };
         socket.onmessage = text => {
+            if (stopped) return;
             try {
                 translate(JSON.parse(text), host.emit, later);
             } catch (error) {}
@@ -58,7 +60,7 @@ export function connect(host, url, headers) {
             if (stopped)
                 return;
             failures += 1;
-            host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open);
+            host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open, () => {});
         };
     }
     open();

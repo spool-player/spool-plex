@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // These queues belong to the selected Companion session, not local reporting.
-import { directory } from './play-queue.mjs';
-import { container } from './items.mjs';
+import { directory, queueWindow } from './play-queue.mjs';
+import { container, records } from './items.mjs';
 const maximum = 10000;
 function fail() { throw new Error('remote_queue_unavailable'); }
 function same(a, b) {
@@ -10,10 +10,8 @@ function same(a, b) {
 export function decodeQueue(result, expectedId) {
     const box = container(result);
     const id = String(box.playQueueID || '');
-    const count = Number(box.playQueueTotalCount);
-    const raw = box.Metadata || [];
-    if (!/^\d+$/.test(id) || expectedId && id !== expectedId || !Number.isInteger(count)
-            || count < 0 || count > maximum || !Array.isArray(raw) || count !== raw.length) fail();
+    const raw = queueWindow(box, maximum);
+    if (!/^\d+$/.test(id) || expectedId && id !== expectedId || !raw) fail();
     const seen = new Set();
     const rows = raw.map(value => {
         const entry = String(value.playQueueItemID || '');
@@ -81,7 +79,7 @@ export function createRemoteQueues(options) {
             const part = unique.slice(offset, offset + 50);
             return request('GET', '/library/metadata/' + part.join(',')).then(answer => {
                 const box = container(answer);
-                (box.Metadata || []).forEach(raw => {
+                records(box.Metadata).forEach(raw => {
                     const id = String(raw.ratingKey);
                     if (part.indexOf(id) >= 0) {
                         result.set(id, raw);
@@ -101,7 +99,7 @@ export function createRemoteQueues(options) {
         return metadata(request, missing.map(row => row.itemId)).then(raws => {
             if (missing.every(row => uuids.has(row.itemId))) return;
             const load = sections ? Promise.resolve() : request('GET', '/library/sections').then(result => {
-                sections = new Map((container(result).Directory || []).map(row => [String(row.key), String(row.uuid || '')]));
+                sections = new Map(records(container(result).Directory).map(row => [String(row.key), String(row.uuid || '')]));
             });
             return load.then(() => missing.forEach(row => {
                 const uuid = uuids.get(row.itemId) || sections.get(String(raws.get(row.itemId).librarySectionID));

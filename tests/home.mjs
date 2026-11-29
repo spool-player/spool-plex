@@ -216,6 +216,12 @@ function automatic() {
     }).then(() => {
         f.state.offline = false; f.state.denied = true;
         return fails(() => createSource(config({ homeAutomaticSignIn: true }), f.host).activate(args('startup'), f.host), 'http_401');
+    }).then(() => {
+        f.state.denied = false;
+        f.state.serverStatus = 503;
+        const source = createSource(config({ homeAutomaticSignIn: true }), f.host);
+        return fails(() => source.activate(args('startup'), f.host), 'http_503').then(() =>
+            check(!source.describe().artwork, 'a PMS error cannot be mistaken for offline startup'));
     });
 }
 function cancellation() {

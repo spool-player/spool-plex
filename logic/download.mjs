@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { container } from './items.mjs';
+import { asArray, container, isRecord, key, partAvailable, plexFalse as denied, records } from './items.mjs';
 import { playbackPlan } from './profile.mjs';
 
 const endpoint = '/video/:/transcode/universal/';
-const denied = value => value === false || value === 0 || value === '0';
 
 // Downloads never enter the playback session map or update a watched timeline.
 export function createDownloads(options) {
@@ -11,36 +10,38 @@ export function createDownloads(options) {
         if (args.mode !== 'original' && args.mode !== 'transcoded') throw new Error('invalid_download_mode');
         return Promise.all([options.policy(host), options.request(host, 'GET', options.metadata(args.itemId))])
             .then(([policy, result]) => {
-                const raw = (container(result).Metadata || [])[0];
+                const raw = records(container(result).Metadata).find(value => key(value.ratingKey) === args.itemId);
                 if (!raw || !['movie', 'episode', 'clip', 'track'].includes(raw.type)) throw new Error('download_unavailable');
                 if (denied(policy.allowDownload) || denied(policy.allowSync) || denied(raw.allowDownload))
                     throw new Error('download_permission_denied');
-                const media = raw.Media || [];
+                const media = asArray(raw.Media);
                 const modeLabel = args.mode === 'original' ? 'Original file' : 'Converted file'
                     + (args.maxHeight ? ' · ' + args.maxHeight + 'p' : '')
                     + (args.maxBitrate ? ' · ' + args.maxBitrate / 1000000 + ' Mbps' : '');
                 const label = source => [source.videoResolution, source.editionTitle || raw.editionTitle, source.container]
                     .filter(Boolean).join(' · ') || 'Version ' + String(source.id);
-                const candidates = args.variantId ? media.filter(source => String(source.id) === args.variantId) : media;
+                const candidates = records(media).filter(source => key(source.id) && (!args.variantId || key(source.id) === args.variantId));
                 if (!candidates.length) throw new Error('selected_variant_unavailable');
-                if (args.partId && !args.variantId && media.length > 1) throw new Error('selected_variant_unavailable');
-                if (!args.partId && (candidates.length > 1 || (candidates[0].Part || []).length > 1)) {
+                if (args.partId && !args.variantId && candidates.length > 1) throw new Error('selected_variant_unavailable');
+                if (!args.partId && (candidates.length > 1 || asArray(candidates[0].Part).length > 1)) {
                     const choices = [];
                     for (const source of candidates) {
-                        const sourceParts = source.Part || [];
-                        sourceParts.forEach((part, index) => choices.push({ variantId: String(source.id), partId: String(part.id),
-                            label: label(source) + (sourceParts.length > 1 ? ' · Part ' + (index + 1) + ' of ' + sourceParts.length : ''),
-                            unavailable: denied(part.exists) || denied(part.accessible) }));
+                        const sourceParts = asArray(source.Part);
+                        sourceParts.forEach((part, index) => {
+                            if (isRecord(part) && key(part.id)) choices.push({ variantId: key(source.id), partId: key(part.id),
+                                label: label(source) + (sourceParts.length > 1 ? ' · Part ' + (index + 1) + ' of ' + sourceParts.length : ''),
+                                unavailable: !partAvailable(part) });
+                        });
                     }
+                    if (!choices.length) throw new Error('selected_part_unavailable');
                     return { pick: { kind: 'downloadPart', itemId: args.itemId, modeLabel: modeLabel, choices: choices } };
                 }
-                const mediaIndex = args.variantId ? media.findIndex(source => String(source.id) === args.variantId) : 0;
+                const mediaIndex = media.indexOf(candidates[0]);
                 const selected = media[mediaIndex];
-                if (!selected) throw new Error('selected_variant_unavailable');
-                const parts = selected.Part || [];
-                const partIndex = args.partId ? parts.findIndex(part => String(part.id) === args.partId) : 0;
+                const parts = asArray(selected.Part);
+                const partIndex = args.partId ? parts.findIndex(part => isRecord(part) && key(part.id) === args.partId) : 0;
                 const part = parts[partIndex];
-                if (!part || !/^\/library\/parts\//.test(part.key || '') || denied(part.exists) || denied(part.accessible))
+                if (!partAvailable(part))
                     throw new Error('selected_part_unavailable');
                 if (host.isLogEnabled('debug')) host.log('debug', 'Plex download selected',
                     { mode: args.mode, mediaIndex: mediaIndex, partIndex: partIndex, multipart: parts.length > 1 });
@@ -66,9 +67,9 @@ export function createDownloads(options) {
                     + plan.height + '&isRequired=true)';
                 return options.request(host, 'GET', endpoint + 'decision', parameters).then(result => {
                     const box = container(result);
-                    const output = (((box.Metadata || [])[0] || {}).Media || [])[0];
-                    const outputPart = output && (output.Part || [])[0];
-                    const video = outputPart && (outputPart.Stream || []).find(stream => Number(stream.streamType) === 1);
+                    const output = asArray((asArray(box.Metadata)[0] || {}).Media)[0];
+                    const outputPart = output && asArray(output.Part)[0];
+                    const video = outputPart && records(outputPart.Stream).find(stream => Number(stream.streamType) === 1);
                     if (['generalDecisionCode', 'mdeDecisionCode', 'transcodeDecisionCode'].some(key => Number(box[key]) >= 2000)
                         || !video || video.decision !== 'transcode' || outputPart.decision === 'directplay')
                         throw new Error('download_transcode_unavailable');

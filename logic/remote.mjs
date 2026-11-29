@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Outbound Companion only. Never feeds inbound Events.remote or local reporting.
 import { parseXml } from './xml.mjs';
-import { container, item, milliseconds, ticks, trickplay } from './items.mjs';
+import { http } from './http.mjs';
+import { asArray, container, isRecord, item, milliseconds, plexFlag, records, ticks, trickplay } from './items.mjs';
 import { createRemoteQueues } from './remote-queue.mjs';
 const dependencies = ['remoteTargets', 'httpMetadata', 'originGrants'];
 const navigation = { moveUp: 'Up', moveDown: 'Down', moveLeft: 'Left', moveRight: 'Right', select: 'Select',
@@ -74,7 +75,7 @@ export function createRemote(options) {
         if (url.length > 8192) throw new Error('remote_request_limit');
         // No account token, Home token, PMS token, or cloud resource accessToken
         // ever goes into these headers. playMedia alone carries delegation.
-        return operationHost.http(url, { headers: { Accept: 'application/xml',
+        return http(operationHost, url, { headers: { Accept: 'application/xml',
             'X-Plex-Client-Identifier': controller, 'X-Plex-Device-Name': text(device.name || 'Spool'),
             'X-Plex-Product': 'Spool', 'X-Plex-Target-Client-Identifier': peer.id },
         responseHeaders: ['X-Plex-Client-Identifier'] }).then(response => {
@@ -113,52 +114,60 @@ export function createRemote(options) {
             });
             // Plex's standard Companion API has no documented mute operation.
             // In particular, volume=0 is not equivalent to a reversible mute.
-            if (ownMedia(peer) && peer.raw) {
-                if (control.indexOf('audioStream') >= 0) result.push('audioTrack');
-                if (control.indexOf('subtitleStream') >= 0) result.push('subtitleTrack');
+            if (ownMedia(peer) && peer.raw && timelinePart(peer)) {
+                if (control.indexOf('audioStream') >= 0 && tracks(peer, 2).length) result.push('audioTrack');
+                if (control.indexOf('subtitleStream') >= 0 && (tracks(peer, 3).length || peer.timeline.subtitleStreamID))
+                    result.push('subtitleTrack');
             }
             if (queueId(peer)) {
                 if (allows(peer, 'playqueues')) result.push('queueRemove', 'queueMove');
                 // Companion skipTo is key-based, even on queue-aware peers.
                 // Never select an arbitrary occurrence of duplicated metadata.
-                if ((control.indexOf('skipTo') >= 0 || allows(peer, 'playqueues')) && peer.queue
+                if ((control.indexOf('skipTo') >= 0 || allows(peer, 'playqueues')) && peer.queue && peer.queue.rows.length
                         && new Set(peer.queue.rows.map(row => row.itemId)).size === peer.queue.rows.length)
                     result.push('queuePlay');
             }
         }
         return result;
     }
+    function timelineEntry(rows, id, ordinal) {
+        const index = integer(ordinal, 0, 10000);
+        if (ordinal !== undefined && index === undefined) return undefined;
+        const selected = id ? rows.find(row => isRecord(row) && text(row.id) === id)
+            : index !== undefined ? rows[index] : rows.length === 1 ? rows[0] : undefined;
+        if (id && index !== undefined && selected !== rows[index]) return undefined;
+        return isRecord(selected) ? selected : undefined;
+    }
+    function timelineMedia(peer) {
+        const timeline = peer.timeline;
+        return timelineEntry(asArray(peer.raw.Media), text(timeline.mediaId), timeline.mediaIndex);
+    }
+    function timelinePart(peer) {
+        const media = timelineMedia(peer);
+        const timeline = peer.timeline;
+        return media && timelineEntry(asArray(media.Part), text(timeline.partID || timeline.partId), timeline.partIndex);
+    }
     function tracks(peer, streamType) {
         if (!peer.raw) return [];
         const timeline = peer.timeline;
-        const media = (peer.raw.Media || []).find(raw => text(raw.id) === text(timeline.mediaId))
-            || (peer.raw.Media || [])[integer(timeline.mediaIndex, 0, 10000) || 0];
-        const part = media && ((media.Part || []).find(raw => text(raw.id) === text(timeline.partID || timeline.partId))
-            || (media.Part || [])[integer(timeline.partIndex, 0, 10000) || 0]);
+        const part = timelinePart(peer);
         const selectedId = text(streamType === 2 ? timeline.audioStreamID || timeline.audioStreamId
             : timeline.subtitleStreamID || timeline.subtitleStreamId);
-        return ((part || {}).Stream || []).filter(raw => Number(raw.streamType) === streamType && /^\d+$/.test(text(raw.id)))
+        return records(part && part.Stream).filter(raw => Number(raw.streamType) === streamType && /^[1-9]\d*$/.test(text(raw.id)))
             .slice(0, 128).map(raw => ({ id: text(raw.id), label: raw.extendedDisplayTitle || raw.displayTitle || raw.title
-                || raw.language || text(raw.id), selected: selectedId ? selectedId === text(raw.id) : Boolean(Number(raw.selected)) }));
+                || raw.language || text(raw.id), selected: selectedId ? selectedId === text(raw.id) : plexFlag(raw.selected) }));
     }
     function preview(peer) {
         const timeline = peer.timeline;
         if (timeline.type !== 'video')
             return undefined;
-        const sources = peer.raw.Media || [];
-        const mediaIndex = integer(timeline.mediaIndex, 0, 10000);
-        const media = text(timeline.mediaId) ? sources.find(raw => text(raw.id) === text(timeline.mediaId))
-            : mediaIndex !== undefined ? sources[mediaIndex] : sources.length === 1 ? sources[0] : undefined;
-        const parts = media && media.Part || [];
+        const media = timelineMedia(peer);
+        const parts = asArray(media && media.Part);
         // A whole-item timestamp cannot address a later multipart BIF without
         // a documented part offset. Do not show a different part's images.
         if (parts.length !== 1)
             return undefined;
-        const part = parts[0];
-        const partId = text(timeline.partID || timeline.partId);
-        const partIndex = integer(timeline.partIndex, 0, 10000);
-        if (partId && text(part.id) !== partId || partIndex !== undefined && partIndex !== 0)
-            return undefined;
+        const part = timelineEntry(parts, text(timeline.partID || timeline.partId), timeline.partIndex);
         return trickplay(part, options.server(), { 'X-Plex-Token': options.token });
     }
     function state(peer) {
@@ -200,7 +209,7 @@ export function createRemote(options) {
                 ? text(timeline.ratingKey) : '';
             const fetch = !key || peer.raw && text(peer.raw.ratingKey) === key ? Promise.resolve(key ? peer.raw : null)
                 : pms(operationHost, peer, ticket)('GET', '/library/metadata/' + key).then(answer =>
-                    (container(answer).Metadata || []).find(raw => text(raw.ratingKey) === key) || null).catch(() => {
+                    records(container(answer).Metadata).find(raw => text(raw.ratingKey) === key) || null).catch(() => {
                     current(peer, ticket);
                     // Metadata permission/offline failure does not disable the
                     // peer's independently authenticated transport controls.
@@ -217,7 +226,7 @@ export function createRemote(options) {
                 peer.textField = text(xml.attributes.textFieldFocused);
                 peer.textSecure = xml.attributes.textFieldSecure === '1';
                 peer.raw = raw;
-                peer.ack = ack;
+                if (ack !== undefined) peer.ack = ack;
                 return state(peer);
             });
         });
@@ -233,12 +242,12 @@ export function createRemote(options) {
         const serial = ++discovering;
         const local = options.request(operationHost, 'GET', '/clients').then(answer => {
             const box = container(answer);
-            return box.Server || box.Player || [];
+            return records(box.Server || box.Player);
         });
         // Old PMS-only accounts deliberately do not impersonate a full/Home user.
         const cloud = options.activeAccountToken ? options.tv(operationHost, 'GET', '/api/v2/resources',
             { includeHttps: 1, includeRelay: 0 }, options.activeAccountToken).then(answer =>
-                (Array.isArray(answer) ? answer : []).filter(row => words(row.provides).indexOf('player') >= 0)) : Promise.resolve([]);
+                records(answer).filter(row => words(row.provides).indexOf('player') >= 0)) : Promise.resolve([]);
         let localError = null;
         let cloudError = null;
         return Promise.all([local.catch(error => { localError = error; return []; }),
@@ -248,7 +257,7 @@ export function createRemote(options) {
             answers[0].concat(answers[1]).forEach(raw => {
                 const id = text(raw.clientIdentifier || raw.machineIdentifier);
                 if (!id || id === text(device.id) || id === controller) return;
-                const advertised = (raw.connections || []).filter(connection => !connection.relay).map(connection => origin(connection.uri));
+                const advertised = records(raw.connections).filter(connection => !plexFlag(connection.relay)).map(connection => origin(connection.uri));
                 if (raw.address && raw.port) {
                     const address = text(raw.address);
                     advertised.push(origin((raw.protocol === 'https' ? 'https' : 'http') + '://'
@@ -342,7 +351,7 @@ export function createRemote(options) {
         if (!row) throw new Error('invalid_queue_index');
         const raw = row.raw;
         const mediaIndex = variant === undefined || variant === '' ? undefined
-            : (raw.Media || []).findIndex(media => text(media.id) === variant);
+            : asArray(raw.Media).findIndex(media => isRecord(media) && text(media.id) === variant);
         if (mediaIndex === -1) throw new Error('invalid_variant');
         const parameters = Object.assign(serverAddress(options.server()), { machineIdentifier: options.serverId,
             key: '/library/metadata/' + row.itemId, offset: position, mediaIndex: mediaIndex,
@@ -377,7 +386,7 @@ export function createRemote(options) {
                 : ['movie', 'episode', 'clip'].indexOf(raws.get(id).type) >= 0 ? 'video' : 'unsupported'));
             if (types.size !== 1 || types.has('unsupported')) throw new Error('remote_play_unavailable');
             const type = Array.from(types)[0];
-            if (args.variantId && !(raws.get(ids[args.index]).Media || []).some(media => text(media.id) === args.variantId))
+            if (args.variantId && !records(raws.get(ids[args.index]).Media).some(media => text(media.id) === args.variantId))
                 throw new Error('invalid_variant');
             if (enqueue) {
                 if (type !== (peer.timeline.type === 'music' ? 'audio' : 'video')) throw new Error('remote_queue_unavailable');

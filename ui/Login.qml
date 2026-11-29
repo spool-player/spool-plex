@@ -23,6 +23,7 @@ FocusScope {
     property var connecting: null
     property var trying: []
     property int generation: 0
+    property int pollFailures: 0
     readonly property string trademark: "Plex and the Plex Play logo are trademarks of Plex and used under a license."
     readonly property var setupContext: provider && provider.arguments ? provider.arguments.setupContext || ({}) : ({})
     // Accounts already in Spool from Plex, as user@server.
@@ -55,6 +56,7 @@ FocusScope {
                                          "Couldn't reach that server. If it has a custom access URL, choose Enter a server address.",
                                          "network_error": "Couldn't reach Plex. Check your connection and try again.",
                                          "http_401": "Plex sign-in expired. Request a new code to sign in again.",
+                                         "http_403": "Plex denied access. Check that this user can access the server.",
                                          "invalid_config":
                                          "Saved Plex credentials are incomplete. Request a new code to reconnect.",
                                          "home_relink_required": "Link your Plex account again. Request a new code.",
@@ -82,6 +84,8 @@ FocusScope {
 
     function newCode() {
         poll.stop()
+        poll.interval = 2000
+        pollFailures = 0
         resumedSignIn = false
         const ticket = ++generation
         step = "link"
@@ -143,6 +147,8 @@ FocusScope {
     }
 
     function checkCode() {
+        if (step !== "link" || !pin)
+            return
         const ticket = generation
         provider.request("pinPoll", {
                              "id": pin
@@ -150,17 +156,24 @@ FocusScope {
                              if (ticket !== generation || step !== "link")
                                  return
                              if (result.pending) {
+                                 pollFailures = 0
+                                 poll.interval = 2000
                                  poll.start()
                                  return
                              }
                              linked(result)
                          }, reason => {
-                             if (ticket !== generation)
+                             if (ticket !== generation || step !== "link")
                                  return
-                             if (reason === "http_404")
+                             if (reason === "pin_expired") {
                                  newCode()
-                             else
+                             } else if ((reason === "network_error" || /^http_5\d\d$/.test(reason)) && pollFailures
+                                        < 3) {
+                                 poll.interval = 2000 * Math.pow(2, ++pollFailures)
+                                 poll.start()
+                             } else {
                                  fail(reason)
+                             }
                          })
     }
     function showServers(result) {
@@ -170,7 +183,7 @@ FocusScope {
         // One server is simply tried. If none of the addresses plex.tv lists
         // answer from here, the list stays up with the error, and Enter a
         // server address is right there.
-        if (servers.length === 1 && !added(servers[0])) {
+        if (servers.length === 1 && (!added(servers[0]) || setupContext.purpose === "reconnect")) {
             choose(servers[0])
             return
         }
@@ -197,27 +210,32 @@ FocusScope {
         if (busy || typed.length === 0)
             return
         const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? typed : "https://" + typed
+        if (!/^https?:\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]+)?\/*$/i.test(url)) {
+            fail("invalid_address")
+            return
+        }
         const ticket = ++generation
         busy = true
         error = ""
-        provider.allowOrigin(url).then(() => provider.request("identify", {
-                                                                  "address": typed
-                                                              })).then(result => {
-                                                                  if (ticket !== generation)
-                                                                      return
-                                                                  busy = false
-                                                                  const server = servers.find(candidate => candidate.id
-                                                                                                           === result.id)
-                                                                  if (server)
-                                                                      choose(server, result.address)
-                                                                  else
-                                                                      fail("address_not_shared")
-                                                              }, reason => {
-                                                                  if (ticket === generation)
-                                                                      fail(reason === "invalid_address" || reason
-                                                                           === "origin_denied" ? reason :
-                                                                                                 "address_unreachable")
-                                                              })
+        provider.allowOrigin(url).then(() => {
+            if (ticket !== generation)
+                return null
+            return provider.request("identify", {
+                                        "address": typed
+                                    })
+        }).then(result => {
+            if (ticket !== generation)
+                return
+            busy = false
+            const server = servers.find(candidate => candidate.id === result.id)
+            if (server)
+                choose(server, result.address)
+            else
+                fail("address_not_shared")
+        }, reason => {
+            if (ticket === generation)
+                fail(reason === "invalid_address" || reason === "origin_denied" ? reason : "address_unreachable")
+        })
     }
 
     function chooseHome(member) {
@@ -267,7 +285,7 @@ FocusScope {
             error = server.name + " is already in Spool."
             return
         }
-        const ticket = generation
+        const ticket = ++generation
         busy = true
         error = ""
         connecting = server
@@ -276,15 +294,25 @@ FocusScope {
                                                                                                       => connection.label
                                                                                                          || connection.uri)).filter(
                     (label, index, all) => all.indexOf(label) === index)
+        const approved = []
         let allowed = Promise.resolve()
-        for (const connection of server.connections)
-            allowed = allowed.then(() => provider.allowOrigin(connection.uri))
+        for (const connection of server.connections) {
+            allowed = allowed.then(() => {
+                if (ticket !== generation)
+                    return
+                return provider.allowOrigin(connection.uri).then(() => approved.push(connection.uri), reason => {
+                    if (reason !== "origin_denied")
+                        throw reason
+                })
+            })
+        }
         allowed.then(() => {
             if (ticket !== generation)
                 return null
             return provider.request("connect", {
                                         "serverId": server.id,
-                                        "address": typedAddress || ""
+                                        "address": typedAddress || "",
+                                        "approved": approved
                                     })
         }).then(account => {
             if (ticket === generation && account)
@@ -298,13 +326,14 @@ FocusScope {
     }
 
     function back() {
+        ++generation
+        poll.stop()
         if (busy)
             provider.request("setupCancel").catch(() => {})
         connecting = null
         if (step === "link" || step === "resume")
             return false
         if (step === "address") {
-            ++generation
             busy = false
             error = ""
             step = "servers"
@@ -315,7 +344,6 @@ FocusScope {
         if (step === "servers" && resumedSignIn && !homeUsers.length)
             return false
         if (homeUsers.length && (step === "servers" || step === "homePin")) {
-            ++generation
             busy = false
             error = ""
             form.pinText = ""
@@ -451,8 +479,7 @@ FocusScope {
                 Layout.fillWidth: true
                 visible: root.busy && root.step === "address"
                 text: root.connecting ? "Connecting to " + root.connecting.name + " · trying " + root.addressList(
-                                            root.trying) : "Checking " + address.text.trim().replace(/^https?:\/\//i,
-                                                                                                     "") + "…"
+                                            root.trying) : "Checking server address…"
                 wrapMode: Text.WordWrap
             }
             SecondaryText {
