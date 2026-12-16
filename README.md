@@ -41,6 +41,14 @@ is not truncated before filtering, so a long in-progress prefix cannot hide
 upcoming episodes. The shared read is discarded on completion or failure; later
 refreshes fetch current data rather than reusing a timed cache.
 
+Genre filters resolve tag ids from one `/genre` read per library, shared by
+every genre and every concurrent browse or letter-index request. A failed read
+is not kept, so the next request asks again.
+
+Episodes of one multi-episode file (S01E01-E02) carry the same `mediaFileId`, a
+hash of the file's server path (or of its part key when Plex withholds the
+path), so Spool collapses them into one item without learning the path.
+
 Plex decimal-string frame rates and ratings are normalized to finite numbers
 before returning media metadata. Missing file-track indexes use Spool's `-1`
 analysis sentinel; library summaries and sidecar subtitles must not invent a
@@ -149,6 +157,7 @@ active. Same-identity accounts on other servers may reuse the core's bounded,
 memory-only family proof, but validate the member token and resolve each server's
 own resource token. Resource refresh never silently grants newly advertised
 origins. The notification socket starts on the first normal post-commit PMS call.
+A socket the host refuses to open is retried with the same backoff as a dropped one.
 The accountActivation capability gates Home controls; protected Home configurations
 fail closed when it is unavailable.
 
@@ -394,6 +403,11 @@ To try a checkout in Spool without releasing it, configure Spool with
 `-DSPOOL_PROVIDER_OVERRIDES=spool.plex=/path/to/spool-plex`.
 
 ## Releasing
+
+**0.2.5 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
+files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
+change), together with the protocol hardening on `main`. It also makes one genre
+request per library instead of one per genre, and retries a refused notification socket.
 
 **0.2.3 (unreleased)** removes duplicate concurrent On Deck downloads for Home
 and honours each shelf's requested result limit.

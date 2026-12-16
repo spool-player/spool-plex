@@ -543,21 +543,26 @@ export function createSource(configuration, sourceHost) {
         });
     }
 
-    // Genres filter by tag id, which is per library.
-    const genreIds = {};
-    function genreId(host, key, name) {
-        const cached = genreIds[key] ? Promise.resolve(genreIds[key])
-            : request(host, 'GET', '/library/sections/' + key + '/genre').then(result => {
-                genreIds[key] = records(container(result).Directory);
-                return genreIds[key];
-            });
-        return cached.then(genres => {
+    // Genres filter by tag id, which is per library. Every genre of every
+    // concurrent read shares one request per library, made on the source's
+    // host so that one cancelled operation cannot fail the others; a failure
+    // is dropped so the next read asks again. The list is kept after that:
+    // routine library activity does not change it.
+    const genreLists = {};
+    function genreId(key, name) {
+        if (!genreLists[key])
+            genreLists[key] = request(sourceHost, 'GET', '/library/sections/' + key + '/genre').then(
+                result => records(container(result).Directory), error => {
+                    delete genreLists[key];
+                    throw error;
+                });
+        return genreLists[key].then(genres => {
             const found = genres.find(g => String(g.title).toLowerCase() === String(name).toLowerCase());
             return found ? found.key : undefined;
         });
     }
 
-    function sectionParameters(host, key, args) {
+    function sectionParameters(key, args) {
         const filters = args.filters || {};
         const status = filters.filters || [];
         const parameters = {
@@ -573,7 +578,7 @@ export function createSource(configuration, sourceHost) {
         const genres = (filters.genres || []).concat(args.genre ? [args.genre] : []);
         if (genres.length === 0)
             return Promise.resolve(parameters);
-        return Promise.all(genres.map(name => genreId(host, key, name))).then(ids => {
+        return Promise.all(genres.map(name => genreId(key, name))).then(ids => {
             // A genre this library does not have matches nothing in it.
             parameters.genre = ids.every(Boolean) ? ids.join(',') : '-1';
             return parameters;
@@ -766,7 +771,7 @@ export function createSource(configuration, sourceHost) {
                 return list(host, metadata(args.parentId) + '/children', args);
             // One section is positional: Spool may fetch only the rows on screen.
             if (key)
-                return sectionParameters(host, key, args)
+                return sectionParameters(key, args)
                     .then(parameters => list(host, '/library/sections/' + key + '/all', args, parameters))
                     .then(p => Object.assign(p, { seekable: p.total !== null }));
             // Continue across section boundaries instead of dropping every item
@@ -784,7 +789,7 @@ export function createSource(configuration, sourceHost) {
                 function collect(index, offset) {
                     if (index >= wanted.length)
                         return { items: rows, cursor: null, exhausted: true };
-                    return sectionParameters(host, String(wanted[index].key), args).then(parameters =>
+                    return sectionParameters(String(wanted[index].key), args).then(parameters =>
                         list(host, '/library/sections/' + wanted[index].key + '/all',
                             { cursor: String(offset), limit: limit - rows.length }, parameters)).then(p => {
                         for (const row of p.items) rows.push(row);
@@ -805,7 +810,7 @@ export function createSource(configuration, sourceHost) {
             const key = section(args.parentId);
             if (!key)
                 return { entries: [] };
-            return sectionParameters(host, key, args).then(parameters => {
+            return sectionParameters(key, args).then(parameters => {
                 delete parameters.sort;
                 return request(host, 'GET', '/library/sections/' + key + '/firstCharacter', parameters);
             }).then(result => ({

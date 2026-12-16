@@ -21,8 +21,8 @@ export function translate(message, emit, later) {
     }
 }
 
-// Opens the socket and reopens it after a drop, backing off up to a minute.
-// Returns a function that closes it for good.
+// Opens the socket and reopens it after a drop or a refused open, backing
+// off up to a minute. Returns a function that closes it for good.
 export function connect(host, url, headers) {
     let socket = null;
     let stopped = false;
@@ -38,12 +38,18 @@ export function connect(host, url, headers) {
                 host.emit('changed', {});
         }, () => { pending = false; });
     };
+    function retry() {
+        failures += 1;
+        host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open, () => {});
+    }
     function open() {
         if (stopped)
             return;
         try {
             socket = host.socket(url, { headers: headers });
         } catch (error) {
+            // socket_denied: an origin grant or a free socket slot may allow it later.
+            retry();
             return;
         }
         socket.onopen = () => {
@@ -57,10 +63,8 @@ export function connect(host, url, headers) {
         };
         socket.onclose = () => {
             socket = null;
-            if (stopped)
-                return;
-            failures += 1;
-            host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open, () => {});
+            if (!stopped)
+                retry();
         };
     }
     open();
