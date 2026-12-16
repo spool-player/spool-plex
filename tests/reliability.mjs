@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-// Request sharing and recovery: one genre list per library.
+// Request sharing and recovery: one genre list per library, and a
+// notification socket that survives a refused open.
 import { createSource } from '../logic/provider.mjs';
 
 const server = 'https://primary.test:32400';
 function check(value, message) { if (!value) throw new Error('reliability: ' + message); }
 const box = value => ({ status: 200, body: JSON.stringify({ MediaContainer: value }) });
+// The contract runner has no timers: let queued promise reactions run.
+const settle = () => Array.from({ length: 8 }).reduce(chain => chain.then(() => {}), Promise.resolve());
 
 // Genre filters resolve tag ids from one /genre list per library, whether
 // browse and browseIndex ask together or several genres are selected.
@@ -52,6 +55,42 @@ function oneGenreRequest() {
     });
 }
 
+// Plex's notification socket must be retried after the host refuses to open
+// it, as after a drop; signing out cancels the pending retry.
+function socketRetry() {
+    let attempts = 0;
+    const timers = [];
+    const sockets = [];
+    const host = {
+        device: { id: 'contract-device' }, emit: () => {},
+        delay: () => new Promise(resolve => timers.push(resolve)),
+        http: () => Promise.resolve(box({})),
+        socket: () => {
+            attempts += 1;
+            if (attempts === 1 || attempts === 3)
+                throw new Error('socket_denied');
+            const socket = { onclose: null, close: () => { if (socket.onclose) socket.onclose(); } };
+            sockets.push(socket);
+            return socket;
+        }
+    };
+    const fire = () => { timers.splice(0).forEach(resolve => resolve()); return settle(); };
+    const source = createSource({ server: server, token: 'fixture-token', serverId: 'machine' }, host);
+    check(attempts === 1, 'the account opens its socket at start');
+    return fire().then(() => {
+        check(attempts === 2 && sockets.length === 1, 'a refused socket is opened again after a delay, got ' + attempts);
+        sockets[0].onclose();
+        return fire();
+    }).then(() => {
+        check(attempts === 3, 'a dropped socket is reopened');
+        return source.libraries({}, host);
+    }).then(() => {
+        check(attempts === 3, 'a request does not open a second socket while a retry is pending');
+        source.signOut({}, host);
+        return fire();
+    }).then(() => check(attempts === 3, 'signing out cancels a pending retry, got ' + attempts));
+}
+
 export function run() {
-    return oneGenreRequest();
+    return oneGenreRequest().then(socketRetry);
 }

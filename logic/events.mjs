@@ -21,13 +21,16 @@ export function translate(message, emit, later) {
     }
 }
 
-// Opens the socket and reopens it after a drop, backing off up to a minute.
-// Returns a function that closes it for good.
+// Opens the socket and reopens it after a drop or a refused open, backing
+// off up to a minute. Returns a function that closes it for good and cancels
+// a pending reopen.
 export function connect(host, url, headers) {
     let socket = null;
     let stopped = false;
     let failures = 0;
     let pending = false;
+    // Only the newest reopen runs.
+    let retries = 0;
     const later = () => {
         if (pending)
             return;
@@ -38,29 +41,45 @@ export function connect(host, url, headers) {
                 host.emit('changed', {});
         }, () => { pending = false; });
     };
-    function open() {
+    function retry() {
         if (stopped)
             return;
+        const generation = ++retries;
+        failures += 1;
+        host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(() => {
+            if (!stopped && generation === retries)
+                open();
+        }, () => {});
+    }
+    function open() {
+        if (stopped || socket)
+            return;
+        let connection;
         try {
-            socket = host.socket(url, { headers: headers });
+            connection = host.socket(url, { headers: headers });
         } catch (error) {
+            // socket_denied: the host may allow it later (an origin grant, a
+            // free socket slot), so it is tried again like a dropped socket.
+            retry();
             return;
         }
-        socket.onopen = () => {
-            failures = 0;
+        socket = connection;
+        const current = () => !stopped && socket === connection;
+        connection.onopen = () => {
+            if (current())
+                failures = 0;
         };
-        socket.onmessage = text => {
-            if (stopped) return;
+        connection.onmessage = text => {
+            if (!current()) return;
             try {
                 translate(JSON.parse(text), host.emit, later);
             } catch (error) {}
         };
-        socket.onclose = () => {
-            socket = null;
-            if (stopped)
+        connection.onclose = () => {
+            if (socket !== connection)
                 return;
-            failures += 1;
-            host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open, () => {});
+            socket = null;
+            retry();
         };
     }
     open();

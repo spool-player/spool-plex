@@ -157,6 +157,7 @@ active. Same-identity accounts on other servers may reuse the core's bounded,
 memory-only family proof, but validate the member token and resolve each server's
 own resource token. Resource refresh never silently grants newly advertised
 origins. The notification socket starts on the first normal post-commit PMS call.
+A socket the host refuses to open is retried with the same backoff as a dropped one.
 The accountActivation capability gates Home controls; protected Home configurations
 fail closed when it is unavailable.
 
