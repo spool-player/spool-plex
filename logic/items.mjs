@@ -117,6 +117,38 @@ export function stream(raw) {
     };
 }
 
+// Hash full server paths into an opaque file identity so multi-episode
+// splits sharing one file collapse without exposing the server's layout.
+// Shipped in 0.2.4: the app stores these identities, so the hash is fixed.
+function hashString(text) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    let h3 = 0x243f6a88;
+    let h4 = 0xb7e15162;
+    for (let i = 0; i < text.length; ++i) {
+        const c = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193);
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+        h3 = Math.imul((h3 << 5) - h3 + c, 0xc2b2ae35);
+        h4 = Math.imul(h4 ^ (c * 31 + i), 0x27d4eb2f);
+    }
+    const hex = value => (value >>> 0).toString(16).padStart(8, '0');
+    return hex(h1) + hex(h2) + hex(h3) + hex(h4);
+}
+
+function mediaFileId(raw) {
+    for (const media of records(raw.Media)) {
+        const part = records(media.Part)[0];
+        if (!part)
+            continue;
+        if (typeof part.file === 'string' && part.file.trim())
+            return 'file:' + hashString(part.file.trim());
+        if (typeof part.key === 'string' && part.key.trim())
+            return 'part:' + hashString(part.key.trim());
+    }
+    return undefined;
+}
+
 // Only the file name leaves the server: full paths reveal its layout.
 function variant(raw) {
     const part = records(raw.Part)[0] || {};
@@ -182,6 +214,7 @@ export function item(raw) {
         seasonId: episode ? key(raw.parentRatingKey) : undefined,
         season: episode && Number.isInteger(raw.parentIndex) ? raw.parentIndex : undefined,
         episode: Number.isInteger(raw.index) && (episode || season || track) ? raw.index : undefined,
+        mediaFileId: mediaFileId(raw),
         album: track ? raw.parentTitle || '' : '', albumId: track ? key(raw.parentRatingKey) : undefined,
         albumArtist: track ? raw.grandparentTitle || '' : raw.type === 'album' ? raw.parentTitle || '' : '',
         posterTag: raw.thumb || '', thumbTag: episode ? raw.thumb || '' : '',

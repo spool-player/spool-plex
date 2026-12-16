@@ -14,6 +14,7 @@ import { run as remoteContracts } from './remote.mjs';
 import { run as home } from './home.mjs';
 import { run as downloadContracts } from './download.mjs';
 import { run as hardening } from './hardening.mjs';
+import { run as multiEpisode } from './multi-episode.mjs';
 
 let step = 'start';
 function check(value, message) {
@@ -538,5 +539,6 @@ export function run() {
         check(later === 1, 'finished scans become one later change');
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(regressions)
-        .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening);
+        .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
+        .then(multiEpisode);
 }

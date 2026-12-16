@@ -5,7 +5,7 @@
   "files": {
     "sdk/CMakeLists.txt": "14b20fd1a28ffe94a2ef0de54c8834d59b87f35d7eceacbd3252bc066ea4bea7",
     "sdk/provider-contract-runner.cpp": "340ef8d1555d73081335977bb13f33d41885ab6e294536cc991b8beadf1ee3f0",
-    "sdk/provider.d.ts": "24f55c298bf2e99662b2865781e2b1761929c3ac866c926d216cb19a15293f61",
+    "sdk/provider.d.ts": "2709faab088fd079a18f0234c078556f6d88add2776f6e3bc3834c29b6fb0147",
     "sdk/README.md": "e635452c39c556014b3986a0d4aa4e5e523eba78fe4e1252f979fe10dcdf9dd4",
     "sdk/spool-provider.py": "5cf24091f727d3f800bf4c86eebce7c36f9b6458a7572dc343c3218f21dbbe3c",
     "sdk/LICENSE": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"

@@ -41,6 +41,10 @@ is not truncated before filtering, so a long in-progress prefix cannot hide
 upcoming episodes. The shared read is discarded on completion or failure; later
 refreshes fetch current data rather than reusing a timed cache.
 
+Episodes of one multi-episode file (S01E01-E02) carry the same `mediaFileId`, a
+hash of the file's server path (or of its part key when Plex withholds the
+path), so Spool collapses them into one item without learning the path.
+
 Plex decimal-string frame rates and ratings are normalized to finite numbers
 before returning media metadata. Missing file-track indexes use Spool's `-1`
 analysis sentinel; library summaries and sidecar subtitles must not invent a
