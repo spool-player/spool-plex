@@ -41,6 +41,10 @@ is not truncated before filtering, so a long in-progress prefix cannot hide
 upcoming episodes. The shared read is discarded on completion or failure; later
 refreshes fetch current data rather than reusing a timed cache.
 
+Genre filters resolve tag ids from one `/genre` read per library, shared by
+every genre and every concurrent browse or letter-index request. A failed read
+is not kept, so the next request asks again.
+
 Episodes of one multi-episode file (S01E01-E02) carry the same `mediaFileId`, a
 hash of the file's server path (or of its part key when Plex withholds the
 path), so Spool collapses them into one item without learning the path.
