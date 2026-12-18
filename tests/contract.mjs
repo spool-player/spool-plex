@@ -7,6 +7,7 @@
 
 import { connections, createSource } from '../logic/provider.mjs';
 import { translate } from '../logic/events.mjs';
+import { run as accountKey } from './account-key.mjs';
 import { run as regressions } from './regressions.mjs';
 import { run as catalogue } from './catalogue.mjs';
 import { run as playQueue } from './play-queue.mjs';
@@ -541,5 +542,5 @@ export function run() {
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
-        .then(multiEpisode).then(reliability);
+        .then(multiEpisode).then(reliability).then(accountKey);
 }
