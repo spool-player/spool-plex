@@ -40,6 +40,8 @@ relay, playback therefore asks for at most 1.7 Mbps, which leaves room for audio
 container overhead and peaks. A lower saved or measured quality still applies, and a
 quality picked for that play wins. Plex does not allow downloads over the relay: Spool
 looks for a direct address again and otherwise refuses with `download_unavailable`.
+A plan, its transcode decision and its URLs all use the address they were made for, even
+if another read moves the account to a different one meanwhile.
 
 Continue Watching and Next Up share one account-owned in-flight On Deck read,
 then apply their separate filters and requested limits. The mixed server response
