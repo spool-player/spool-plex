@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import { asArray, finiteNumber, records, ticks } from './items.mjs';
 
+// Plex limits every relay connection to 2 Mbps, with or without Plex Pass
+// (support article 216766168), and the server does not lower a transcode to
+// fit: the client must ask. That is the whole connection, video, audio and
+// container together, and bitrates are averages, so 15% is left for peaks and
+// overhead; a 1.9 Mbps film sent as it is would stall.
+const relayLink = 2000000;
+const relayCeiling = 1700000;
+
 // Match Spool's first-party quality precedence, then express it in Plex's units.
-export function maxBitrate(context, local) {
-    return context.maxBitrate || (context.unlimitedLocalNetwork && local ? 1000000000 : 0)
-        || context.preferredMaxBitrate || context.measuredBitrate || 120000000;
+// Only a quality picked for this play may exceed what the connection carries.
+export function maxBitrate(context, local, connectionLimit = Infinity) {
+    return context.maxBitrate || Math.min(connectionLimit, (context.unlimitedLocalNetwork && local ? 1000000000 : 0)
+        || context.preferredMaxBitrate || context.measuredBitrate || 120000000);
 }
 
 export function maxHeight(context) {
@@ -31,13 +40,13 @@ function wholeNumber(value, maximum = 2147483647) {
     return Number.isInteger(number) && number <= maximum ? number : 0;
 }
 
-export function playbackPlan(media, context, local, isVideo = true) {
+export function playbackPlan(media, context, local, isVideo = true, relay = false) {
     const part = asArray(media.Part)[0] || {};
     const video = records(part.Stream).find(s => s.streamType === 1 || s.streamType === '1');
     const codec = String((video && video.codec) || media.videoCodec || '').toLowerCase();
     const height = wholeNumber((video && video.height) || media.height);
     const bitrate = wholeNumber(Number(media.bitrate) * 1000, 1000000000000);
-    const ceiling = maxBitrate(context, local);
+    const ceiling = maxBitrate(context, local, relay ? relayCeiling : undefined);
     const heightLimit = maxHeight(context);
     const codecs = (context.videoCodecs || []).map(c => String(c).trim().toLowerCase());
     const decodable = !context.restrictVideoCodecs || !isVideo || codecs.indexOf(codec) >= 0;
@@ -53,7 +62,12 @@ export function playbackPlan(media, context, local, isVideo = true) {
     const sizeBytes = positiveInteger(part.size);
     const partRuntimeTicks = runtimeTicks(part.duration);
     return {
-        ceiling: ceiling, height: heightLimit, isVideo: isVideo,
+        ceiling: ceiling,
+        // The relay ceiling is a target with headroom, not a limit anyone chose:
+        // output slightly over it is still played while the relay can carry it,
+        // but never over a picked, saved or measured limit.
+        outputCeiling: maxBitrate(context, local, relay ? relayLink : undefined),
+        height: heightLimit, isVideo: isVideo,
         source: { bitrate: bitrate, width: width, height: height, sizeBytes: sizeBytes,
             runtimeTicks: runtimeTicks(media.duration) || partRuntimeTicks },
         // File duration belongs to this part, never the movie or edition timeline.

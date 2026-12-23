@@ -308,12 +308,13 @@ export function createSource(configuration, sourceHost) {
 
     // A server that stops answering at one address is looked for at the others
     // it was signed in with, and the one that answers is remembered. Only reads
-    // are repeated; a mutation may already have been applied.
-    function request(host, method, path, parameters) {
+    // are repeated; a mutation may already have been applied. `address` asks a
+    // transcode decision, which is never repeated, at the address it was planned for.
+    function request(host, method, path, parameters, address) {
         if (!active || stopped) throw new Error('account_locked');
         openSocket();
         const suffix = query(parameters || {});
-        const original = server;
+        const original = address || server;
         const credential = token;
         function checkCurrent() {
             if (stopped || credential !== token) throw new Error('cancelled');
@@ -346,6 +347,41 @@ export function createSource(configuration, sourceHost) {
         });
     }
 
+    // Another read can move the account to a different address at any await, so
+    // a plan, its decision and its URLs all use the one address it was made for.
+    function isLocal(address) {
+        return known.some(c => c.uri === address && c.local);
+    }
+
+    function isRelay(address) {
+        return known.some(c => c.uri === address && c.relay);
+    }
+
+    // The direct address to download from. Plex does not allow downloads over its
+    // relay. The relay may have been chosen a while ago, so look for a direct
+    // address again before refusing.
+    function directServer(host) {
+        if (!isRelay(server)) return Promise.resolve(server);
+        const credential = token;
+        function checkCurrent() {
+            if (stopped || credential !== token) throw new Error('cancelled');
+        }
+        return reach(host, savedCandidates().filter(c => !c.relay), credential, serverId).then(chosen => {
+            checkCurrent();
+            if (isRelay(server)) useServer(chosen.uri);
+            return server;
+        }, failure => {
+            checkCurrent();
+            if (['operation_cancelled', 'action_cancelled', 'cancelled'].includes(code(failure))) throw failure;
+            // Another read or download may have found a direct address meanwhile.
+            if (!isRelay(server)) return server;
+            // Even a 401 is only this address's answer: the account was just
+            // read through the relay, so it must not ask for a new sign-in.
+            if (host.isLogEnabled('debug')) host.log('debug', 'Plex download refused: only the relay answers', {});
+            throw new Error('download_unavailable');
+        });
+    }
+
     function validateSavedServer(host) {
         if (!server || !serverId || !token) throw new Error('invalid_config');
         return reach(host, savedCandidates(), token, serverId).then(chosen => useServer(chosen.uri));
@@ -353,17 +389,17 @@ export function createSource(configuration, sourceHost) {
 
     // Plex's raw-file route is a download endpoint. Without this switch some
     // servers return 500 even though the authenticated part is accessible.
-    function partUrl(key) {
+    function partUrl(key, address) {
         const resource = partPath(key);
         if (!resource) throw new Error('selected_part_unavailable');
         const path = /[?&]download=/.test(resource) ? resource.replace(/([?&])download=[^&]*/, '$1download=1')
             : resource + (resource.indexOf('?') < 0 ? '?' : '&') + 'download=1';
-        return server + path;
+        return address + path;
     }
     const metadata = id => '/library/metadata/' + segment(id);
     const downloads = createDownloads({ request: request, policy: accountPolicy, metadata: id => metadata(id),
-        partUrl: partUrl, query: query, server: () => server, headers: () => headers(device, token),
-        deviceId: String(device.id || 'spool'), local: () => known.some(c => c.uri === server && c.local) });
+        partUrl: partUrl, query: query, directServer: directServer, headers: () => headers(device, token),
+        deviceId: String(device.id || 'spool'), local: isLocal });
 
     const queueReporter = createPlayQueueReporter({ host: sourceHost,
         request: (method, path, parameters) => request(sourceHost, method, path, parameters),
@@ -993,7 +1029,8 @@ export function createSource(configuration, sourceHost) {
                 const part = parts[0];
                 if (!partAvailable(part))
                     throw new Error('selected_variant_unplayable');
-                const plan = playbackPlan(selected, args, known.some(c => c.uri === server && c.local), raw.type !== 'track');
+                const address = server;
+                const plan = playbackPlan(selected, args, isLocal(address), raw.type !== 'track', isRelay(address));
                 if (plan.bitrateKbps < 1)
                     throw new Error('quality_unavailable');
                 const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -1005,7 +1042,7 @@ export function createSource(configuration, sourceHost) {
                     directStreamAudio: plan.directStream, videoQuality: 100, maxVideoBitrate: plan.bitrateKbps,
                     audioBitrate: kind === 'music' ? Math.min(320, plan.bitrateKbps) : undefined,
                     videoResolution: plan.resolution, offset: positionMs / 1000,
-                    session: session, location: known.some(c => c.uri === server && c.local) ? 'lan' : 'wan',
+                    session: session, location: isLocal(address) ? 'lan' : 'wan',
                     'X-Plex-Session-Identifier': session, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                     'X-Plex-Product': 'Spool', 'X-Plex-Platform': 'Generic', 'X-Plex-Client-Profile-Name': 'Chrome'
                 };
@@ -1024,7 +1061,7 @@ export function createSource(configuration, sourceHost) {
                         if (!path) return false;
                         while (embedded.has(sidecarIndex)) ++sidecarIndex;
                         value.index = sidecarIndex++;
-                        value.url = server + path;
+                        value.url = address + path;
                         return true;
                     });
                 }
@@ -1037,7 +1074,7 @@ export function createSource(configuration, sourceHost) {
                     sessions.set(session, { itemId: args.itemId, method: method,
                         duration: duration, partId: itemKey(part.id), endpoint: endpoint });
                     return {
-                        url: method === 'DirectPlay' ? partUrl(part.key) : server + endpoint + 'start.m3u8?' + query(parameters),
+                        url: method === 'DirectPlay' ? partUrl(part.key, address) : address + endpoint + 'start.m3u8?' + query(parameters),
                         headers: { 'X-Plex-Token': token, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                             'X-Plex-Session-Identifier': session },
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
@@ -1045,7 +1082,7 @@ export function createSource(configuration, sourceHost) {
                         timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
                         container: method === 'DirectPlay' ? selected.container || part.container || '' : 'mpegts',
                         streams: streams(outputPart), segments: segments(raw),
-                        trickplay: args.videoPreviews && kind === 'video' ? trickplay(part, server, { 'X-Plex-Token': token }) : undefined
+                        trickplay: args.videoPreviews && kind === 'video' ? trickplay(part, address, { 'X-Plex-Token': token }) : undefined
                     };
                 }
                 if (plan.direct)
@@ -1054,7 +1091,7 @@ export function createSource(configuration, sourceHost) {
                     return resolved({ Stream: [] }, 'Transcode');
                 // Ask the server before returning a URL: disabled transcoding,
                 // insufficient permissions and rejected quality must surface here.
-                return request(host, 'GET', endpoint + 'decision', parameters).then(decision => {
+                return request(host, 'GET', endpoint + 'decision', parameters, address).then(decision => {
                     const box = container(decision);
                     if (['generalDecisionCode', 'mdeDecisionCode', 'transcodeDecisionCode']
                         .some(key => Number(box[key]) >= 2000))
@@ -1074,7 +1111,7 @@ export function createSource(configuration, sourceHost) {
                         return resolved(part, 'DirectPlay');
                     if (!['copy', 'transcode'].includes(videoDecision) || outputPart.decision === 'directplay')
                         throw new Error('transcode_unavailable');
-                    if (Number(output.bitrate) * 1000 > plan.ceiling || plan.height
+                    if (Number(output.bitrate) * 1000 > plan.outputCeiling || plan.height
                         && Number((outputVideo && outputVideo.height) || output.height) > plan.height)
                         throw new Error('quality_unavailable');
                     if (!plan.directStream && copied)
@@ -1121,7 +1158,7 @@ export function createSource(configuration, sourceHost) {
                             ++probes;
                             const probeHeaders = headers(device, token);
                             delete probeHeaders.Accept;
-                            return transport(() => host.speedTest({ url: partUrl(candidates[candidate]), headers: probeHeaders,
+                            return transport(() => host.speedTest({ url: partUrl(candidates[candidate], server), headers: probeHeaders,
                                 range: true })).catch(error => {
                                 // A different part can be usable when one file is missing,
                                 // denied, or cannot supply a valid range. Never retry a URL,

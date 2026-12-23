@@ -9,7 +9,10 @@ export function createDownloads(options) {
     function download(args, host) {
         if (args.mode !== 'original' && args.mode !== 'transcoded') throw new Error('invalid_download_mode');
         return Promise.all([options.policy(host), options.request(host, 'GET', options.metadata(args.itemId))])
-            .then(([policy, result]) => {
+            // These reads may themselves have moved to another address. From
+            // here on only this one is used, even if the account moves again.
+            .then(answers => options.directServer(host).then(address => answers.concat(address)))
+            .then(([policy, result, address]) => {
                 const raw = records(container(result).Metadata).find(value => key(value.ratingKey) === args.itemId);
                 if (!raw || !['movie', 'episode', 'clip', 'track'].includes(raw.type)) throw new Error('download_unavailable');
                 if (denied(policy.allowDownload) || denied(policy.allowSync) || denied(raw.allowDownload))
@@ -47,13 +50,13 @@ export function createDownloads(options) {
                     { mode: args.mode, mediaIndex: mediaIndex, partIndex: partIndex, multipart: parts.length > 1 });
                 if (args.mode === 'original') {
                     const size = Number(part.size);
-                    return { url: options.partUrl(part.key), container: selected.container || part.container || '',
+                    return { url: options.partUrl(part.key, address), container: selected.container || part.container || '',
                         headers: options.headers(), size: Number.isSafeInteger(size) && size > 0 ? size : undefined };
                 }
                 if (raw.type === 'track' || denied(policy.transcoderVideo) || denied(policy.allowVideoTranscode))
                     throw new Error('download_transcode_unavailable');
                 const plan = playbackPlan(Object.assign({}, selected, { Part: [part] }),
-                    Object.assign({}, args, { forceTranscode: true }), options.local());
+                    Object.assign({}, args, { forceTranscode: true }), options.local(address));
                 if (plan.bitrateKbps < 1) throw new Error('quality_unavailable');
                 const session = 'spool-download-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
                 const parameters = { path: options.metadata(args.itemId), mediaIndex: mediaIndex, partIndex: partIndex,
@@ -65,7 +68,7 @@ export function createDownloads(options) {
                 if (plan.height) parameters['X-Plex-Client-Profile-Extra'] =
                     'add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value='
                     + plan.height + '&isRequired=true)';
-                return options.request(host, 'GET', endpoint + 'decision', parameters).then(result => {
+                return options.request(host, 'GET', endpoint + 'decision', parameters, address).then(result => {
                     const box = container(result);
                     const output = asArray((asArray(box.Metadata)[0] || {}).Media)[0];
                     const outputPart = output && asArray(output.Part)[0];
@@ -76,7 +79,7 @@ export function createDownloads(options) {
                     if (Number(output.bitrate) * 1000 > plan.ceiling || plan.height && Number(video.height || output.height) > plan.height)
                         throw new Error('quality_unavailable');
                     if (host.isLogEnabled('debug')) host.log('debug', 'Plex progressive download accepted', { protocol: 'http', container: 'mkv' });
-                    return { url: options.server() + endpoint + 'start.mkv?' + options.query(parameters), container: 'mkv',
+                    return { url: address + endpoint + 'start.mkv?' + options.query(parameters), container: 'mkv',
                         headers: Object.assign(options.headers(), { 'X-Plex-Session-Identifier': session }),
                         cleanup: { session: session } };
                 });
