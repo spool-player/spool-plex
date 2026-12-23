@@ -9,6 +9,8 @@ export function createDownloads(options) {
     function download(args, host) {
         if (args.mode !== 'original' && args.mode !== 'transcoded') throw new Error('invalid_download_mode');
         return Promise.all([options.policy(host), options.request(host, 'GET', options.metadata(args.itemId))])
+            // These reads may themselves have moved to another address.
+            .then(answers => options.leaveRelay(host).then(() => answers))
             .then(([policy, result]) => {
                 const raw = records(container(result).Metadata).find(value => key(value.ratingKey) === args.itemId);
                 if (!raw || !['movie', 'episode', 'clip', 'track'].includes(raw.type)) throw new Error('download_unavailable');

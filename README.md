@@ -35,6 +35,12 @@ switch to another saved address that proves the same server and reconnect the no
 socket; mutations are not blindly retried, and authorization errors do not silently switch servers. Each Plex user of a server is its own Spool account. Failed sign-ins can
 be retried, expired link codes are renewed, and server lists scroll for accounts with many servers.
 
+Plex limits its relay to 2 Mbps for everyone and does not lower a stream to fit. On a
+relay, playback therefore asks for at most 1.7 Mbps, which leaves room for audio,
+container overhead and peaks. A lower saved or measured quality still applies, and a
+quality picked for that play wins. Plex does not allow downloads over the relay: Spool
+looks for a direct address again and otherwise refuses with `download_unavailable`.
+
 Continue Watching and Next Up share one account-owned in-flight On Deck read,
 then apply their separate filters and requested limits. The mixed server response
 is not truncated before filtering, so a long in-progress prefix cannot hide
@@ -408,6 +414,7 @@ To try a checkout in Spool without releasing it, configure Spool with
 files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
 change), together with the protocol hardening on `main`. It also makes one genre
 request per library instead of one per genre, and retries a refused notification socket.
+On Plex's relay it asks for a bitrate the relay can carry, and refuses downloads.
 
 **0.2.3 (unreleased)** removes duplicate concurrent On Deck downloads for Home
 and honours each shelf's requested result limit.

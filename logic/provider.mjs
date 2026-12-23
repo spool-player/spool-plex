@@ -346,6 +346,25 @@ export function createSource(configuration, sourceHost) {
         });
     }
 
+    function onRelay() {
+        return known.some(c => c.uri === server && c.relay);
+    }
+
+    // Plex does not allow downloads over its relay. The relay may have been
+    // chosen a while ago, so look for a direct address again before refusing.
+    function leaveRelay(host) {
+        if (!onRelay()) return Promise.resolve();
+        const credential = token;
+        return reach(host, savedCandidates().filter(c => !c.relay), credential, serverId).then(chosen => {
+            if (stopped || credential !== token) throw new Error('cancelled');
+            if (onRelay()) useServer(chosen.uri);
+        }, failure => {
+            if (['http_401', 'operation_cancelled', 'action_cancelled', 'cancelled'].includes(code(failure))) throw failure;
+            if (host.isLogEnabled('debug')) host.log('debug', 'Plex download refused: only the relay answers', {});
+            throw new Error('download_unavailable');
+        });
+    }
+
     function validateSavedServer(host) {
         if (!server || !serverId || !token) throw new Error('invalid_config');
         return reach(host, savedCandidates(), token, serverId).then(chosen => useServer(chosen.uri));
@@ -363,7 +382,8 @@ export function createSource(configuration, sourceHost) {
     const metadata = id => '/library/metadata/' + segment(id);
     const downloads = createDownloads({ request: request, policy: accountPolicy, metadata: id => metadata(id),
         partUrl: partUrl, query: query, server: () => server, headers: () => headers(device, token),
-        deviceId: String(device.id || 'spool'), local: () => known.some(c => c.uri === server && c.local) });
+        deviceId: String(device.id || 'spool'), local: () => known.some(c => c.uri === server && c.local),
+        leaveRelay: leaveRelay });
 
     const queueReporter = createPlayQueueReporter({ host: sourceHost,
         request: (method, path, parameters) => request(sourceHost, method, path, parameters),
@@ -993,7 +1013,8 @@ export function createSource(configuration, sourceHost) {
                 const part = parts[0];
                 if (!partAvailable(part))
                     throw new Error('selected_variant_unplayable');
-                const plan = playbackPlan(selected, args, known.some(c => c.uri === server && c.local), raw.type !== 'track');
+                const plan = playbackPlan(selected, args, known.some(c => c.uri === server && c.local), raw.type !== 'track',
+                    onRelay());
                 if (plan.bitrateKbps < 1)
                     throw new Error('quality_unavailable');
                 const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
@@ -1074,7 +1095,7 @@ export function createSource(configuration, sourceHost) {
                         return resolved(part, 'DirectPlay');
                     if (!['copy', 'transcode'].includes(videoDecision) || outputPart.decision === 'directplay')
                         throw new Error('transcode_unavailable');
-                    if (Number(output.bitrate) * 1000 > plan.ceiling || plan.height
+                    if (Number(output.bitrate) * 1000 > plan.outputCeiling || plan.height
                         && Number((outputVideo && outputVideo.height) || output.height) > plan.height)
                         throw new Error('quality_unavailable');
                     if (!plan.directStream && copied)
