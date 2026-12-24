@@ -2,7 +2,7 @@
 // Plex for Spool: one source per Plex user and server.
 
 import { asArray, collectionTypes, container, isRecord, item, itemRows, key as itemKey, milliseconds, page, pageWindow,
-    partAvailable, partPath, plexFalse as isFalse, plexFlag as isTrue, records, resourcePath, segments, stream, ticks,
+    ivaPath, partAvailable, partPath, plexFalse as isFalse, plexFlag as isTrue, records, resourcePath, segments, stream, ticks,
     trickplay } from './items.mjs';
 import { http, json, transport } from './http.mjs';
 import { connect } from './events.mjs';
@@ -429,9 +429,9 @@ export function createSource(configuration, sourceHost) {
             .then(result => readPage(result, first, limit));
     }
 
-    function playableMedia(media) {
+    function playableMedia(media, allowIva) {
         return isRecord(media) && itemKey(media.id) !== undefined
-            && asArray(media.Part).length === 1 && partAvailable(media.Part[0]);
+            && asArray(media.Part).length === 1 && partAvailable(media.Part[0], allowIva);
     }
 
     function all(host, path, parameters) {
@@ -954,7 +954,8 @@ export function createSource(configuration, sourceHost) {
             (result, first, limit) => {
                 // Plex pages the mixed list. Only its cursor and exhaustion survive filtering.
                 const window = pageWindow(result, first, limit);
-                const items = window.rows.filter(row => row.type === 'extra' && asArray(row.Media).some(playableMedia))
+                const items = window.rows.filter(row => (row.type === 'clip' || row.type === 'extra')
+                    && (row.Media == null || asArray(row.Media).some(media => playableMedia(media, true))))
                     .map(item).filter(entry => entry.type === (args.kind === 'trailers' ? 'Trailer' : 'Video'));
                 return { items, cursor: window.cursor, exhausted: window.exhausted };
             }).catch(error => {
@@ -997,9 +998,10 @@ export function createSource(configuration, sourceHost) {
                 if (!raw)
                     throw new Error('playback_unavailable');
                 const media = asArray(raw.Media);
+                const allowIva = raw.type === 'clip' || raw.type === 'extra';
                 const identified = value => isRecord(value) && itemKey(value.id) !== undefined;
                 let index = args.variantId ? media.findIndex(value => identified(value) && itemKey(value.id) === args.variantId)
-                    : media.findIndex(playableMedia);
+                    : media.findIndex(value => playableMedia(value, allowIva));
                 if (index < 0 && !args.variantId) index = media.findIndex(identified);
                 if (index < 0)
                     throw new Error('selected_variant_unavailable');
@@ -1008,7 +1010,7 @@ export function createSource(configuration, sourceHost) {
                 if (parts.length > 1)
                     throw new Error('multipart_playback_unsupported');
                 const part = parts[0];
-                if (!partAvailable(part))
+                if (!partAvailable(part, allowIva))
                     throw new Error('selected_variant_unplayable');
                 const plan = playbackPlan(selected, args, known.some(c => c.uri === server && c.local), raw.type !== 'track');
                 if (plan.bitrateKbps < 1)
@@ -1045,6 +1047,7 @@ export function createSource(configuration, sourceHost) {
                         return true;
                     });
                 }
+                const service = allowIva && ivaPath(part.key);
                 function resolved(outputPart, method, outputBitrate) {
                     const bitrate = Number(outputBitrate) * 1000;
                     const delivery = method === 'DirectPlay' ? plan.delivery
@@ -1054,7 +1057,8 @@ export function createSource(configuration, sourceHost) {
                     sessions.set(session, { itemId: args.itemId, method: method,
                         duration: duration, partId: itemKey(part.id), endpoint: endpoint });
                     return {
-                        url: method === 'DirectPlay' ? partUrl(part.key) : server + endpoint + 'start.m3u8?' + query(parameters),
+                        url: method === 'DirectPlay' ? (service ? server + service : partUrl(part.key))
+                            : server + endpoint + 'start.m3u8?' + query(parameters),
                         headers: { 'X-Plex-Token': token, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                             'X-Plex-Session-Identifier': session },
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
