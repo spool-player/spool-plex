@@ -3,7 +3,7 @@
 
 const types = {
     movie: 'Movie', show: 'Series', season: 'Season', episode: 'Episode', artist: 'MusicArtist', album: 'MusicAlbum',
-    track: 'Audio', collection: 'BoxSet', playlist: 'Playlist', clip: 'Video', photo: 'Photo', photoalbum: 'PhotoAlbum'
+    track: 'Audio', collection: 'BoxSet', playlist: 'Playlist', clip: 'Video', extra: 'Video', photo: 'Photo', photoalbum: 'PhotoAlbum'
 };
 
 export const collectionTypes = { movie: 'movies', show: 'tvshows', artist: 'music', photo: 'photos' };
@@ -194,7 +194,8 @@ export function item(raw) {
     const id = raw && key(raw.ratingKey);
     if (!id)
         throw new Error('missing_id');
-    const type = typeof raw.type === 'string' && Object.prototype.hasOwnProperty.call(types, raw.type) ? types[raw.type] : 'Folder';
+    const type = raw.type === 'extra' && Number(raw.extraType) === 1 ? 'Trailer'
+        : typeof raw.type === 'string' && Object.prototype.hasOwnProperty.call(types, raw.type) ? types[raw.type] : 'Folder';
     const episode = raw.type === 'episode';
     const season = raw.type === 'season';
     const track = raw.type === 'track';

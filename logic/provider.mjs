@@ -421,12 +421,17 @@ export function createSource(configuration, sourceHost) {
             });
         } });
 
-    function list(host, path, args, parameters) {
+    function list(host, path, args, parameters, readPage = page) {
         const first = start(args);
         const limit = Math.min(Math.max(args.limit || 72, 1), 100);
         return request(host, 'GET', path, Object.assign({ includeGuids: 1 }, parameters || {},
             { 'X-Plex-Container-Start': first, 'X-Plex-Container-Size': limit }))
-            .then(result => page(result, first, limit));
+            .then(result => readPage(result, first, limit));
+    }
+
+    function playableMedia(media) {
+        return isRecord(media) && itemKey(media.id) !== undefined
+            && asArray(media.Part).length === 1 && partAvailable(media.Part[0]);
     }
 
     function all(host, path, parameters) {
@@ -945,6 +950,18 @@ export function createSource(configuration, sourceHost) {
                     : { items: [], cursor: null, exhausted: true };
             });
         }),
+        relatedMedia: (args, host) => list(host, metadata(args.itemId) + '/extras', args, {},
+            (result, first, limit) => {
+                // Plex pages the mixed list. Only its cursor and exhaustion survive filtering.
+                const window = pageWindow(result, first, limit);
+                const items = window.rows.filter(row => row.type === 'extra' && asArray(row.Media).some(playableMedia))
+                    .map(item).filter(entry => entry.type === (args.kind === 'trailers' ? 'Trailer' : 'Video'));
+                return { items, cursor: window.cursor, exhausted: window.exhausted };
+            }).catch(error => {
+                if (code(error) !== 'http_404')
+                    throw error;
+                return { items: [], cursor: null, exhausted: true };
+            }),
         personItems: (args, host) => {
             const match = /^(\d+)\/(actor|director|writer)\/(\d+)$/.exec(String(args.personId || ''));
             if (!match)
@@ -982,7 +999,7 @@ export function createSource(configuration, sourceHost) {
                 const media = asArray(raw.Media);
                 const identified = value => isRecord(value) && itemKey(value.id) !== undefined;
                 let index = args.variantId ? media.findIndex(value => identified(value) && itemKey(value.id) === args.variantId)
-                    : media.findIndex(value => identified(value) && asArray(value.Part).length === 1 && partAvailable(value.Part[0]));
+                    : media.findIndex(playableMedia);
                 if (index < 0 && !args.variantId) index = media.findIndex(identified);
                 if (index < 0)
                     throw new Error('selected_variant_unavailable');
