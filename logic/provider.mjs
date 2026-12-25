@@ -23,6 +23,10 @@ const sorts = {
     PremiereDate: 'originallyAvailableAt', PlayCount: 'viewCount', Runtime: 'duration', DatePlayed: 'lastViewedAt'
 };
 const searchTypes = ['movie', 'show', 'episode', 'artist', 'album', 'track', 'collection'];
+const searchTypeMap = {
+    Movie: 'movie', Series: 'show', Episode: 'episode',
+    MusicArtist: 'artist', MusicAlbum: 'album', Audio: 'track', BoxSet: 'collection'
+};
 
 function query(values) {
     return Object.keys(values).filter(key => values[key] !== undefined && values[key] !== null && values[key] !== '')
@@ -164,7 +168,7 @@ export function createSource(configuration, sourceHost) {
     const pings = new Map();
     let reportingSession;
     let disconnect = null;
-    const declared = ["search", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
+    const declared = ["search", "searchItemTypes", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
     const negotiated = {};
     for (const id of declared) {
         if (sourceHost.capabilities && sourceHost.capabilities[id] === true)
@@ -432,6 +436,26 @@ export function createSource(configuration, sourceHost) {
 
     function all(host, path, parameters) {
         return request(host, 'GET', path, parameters).then(result => page(result, 0, Number.MAX_SAFE_INTEGER));
+    }
+
+    const pendingSearches = new Map();
+    function hubsSearch(host, term, hubLimit) {
+        const cacheKey = term + '\0' + hubLimit;
+        const send = () => request(host, 'GET', '/hubs/search',
+            { query: term, limit: hubLimit, includeCollections: 1, includeGuids: 1 });
+        const existing = pendingSearches.get(cacheKey);
+        if (existing) {
+            return existing.catch(error => {
+                if (['cancelled', 'action_cancelled', 'operation_cancelled'].includes(code(error)))
+                    return send();
+                throw error;
+            });
+        }
+        const pending = send();
+        pendingSearches.set(cacheKey, pending);
+        const clear = () => { if (pendingSearches.get(cacheKey) === pending) pendingSearches.delete(cacheKey); };
+        pending.then(clear, clear);
+        return pending;
     }
 
     let pendingDeck = null;
@@ -822,22 +846,31 @@ export function createSource(configuration, sourceHost) {
         items: (args, host) => (args.ids || []).length === 0 ? { items: [], cursor: null, exhausted: true }
             : all(host, '/library/metadata/' + args.ids.map(id => segment(String(id))).join(',')),
         search: (args, host) => {
+            const first = start(args);
             const limit = Math.min(Math.max(args.limit || 40, 1), 100);
-            return request(host, 'GET', '/hubs/search',
-                { query: args.query, limit: limit, includeCollections: 1, includeGuids: 1 })
-                .then(result => {
-                    const rows = [];
-                    for (const hub of records(container(result).Hub)) {
-                        if (!searchTypes.includes(hub.type)) continue;
-                        for (const raw of records(hub.Metadata)) {
-                            if (!itemKey(raw.ratingKey)) continue;
-                            rows.push(item(raw));
-                            if (rows.length >= limit) break;
-                        }
-                        if (rows.length >= limit) break;
+            const filtered = Array.isArray(args.includeItemTypes);
+            const allowed = filtered
+                ? args.includeItemTypes.map(t => searchTypeMap[t]).filter(Boolean)
+                : searchTypes;
+            if (filtered && allowed.length === 0)
+                return Promise.resolve({ items: [], cursor: null, exhausted: true });
+            const hubLimit = Math.min(first + limit, 1000);
+            return hubsSearch(host, args.query, hubLimit).then(result => {
+                const allRows = [];
+                let more = false;
+                for (const hub of records(container(result).Hub)) {
+                    if (!allowed.includes(hub.type)) continue;
+                    if (isTrue(hub.more)) more = true;
+                    for (const raw of records(hub.Metadata)) {
+                        if (!itemKey(raw.ratingKey)) continue;
+                        allRows.push(item(raw));
                     }
-                    return { items: rows, cursor: null, exhausted: true };
-                });
+                }
+                const items = allRows.slice(first, first + limit);
+                const end = first + items.length;
+                const exhausted = items.length === 0 || (!more && end >= allRows.length) || end >= 1000;
+                return { items: items, cursor: exhausted ? null : String(end), exhausted: exhausted };
+            });
         },
         suggestions: (args, host) => {
             requireCapability('suggestions');

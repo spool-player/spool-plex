@@ -30,7 +30,7 @@ export function run() {
     };
     const host = {
         device: {}, emit: () => {}, capabilities: {
-            'suggestions': true, 'itemActions': true, 'collectionEditing': true
+            'search': true, 'searchItemTypes': true, 'suggestions': true, 'itemActions': true, 'collectionEditing': true
         },
         http: (url, options) => {
             const path = url.slice('http://pms'.length).split('?')[0];
@@ -40,6 +40,19 @@ export function run() {
             if (path === '/') {
                 ++policyReads;
                 return response({ MediaContainer: { allowMediaDeletion: false } });
+            }
+            if (path === '/hubs/search') {
+                const m = /[?&]limit=(\d+)/.exec(url);
+                const cap = m ? Number(m[1]) : 10;
+                const eps = [
+                    { ratingKey: 'e1', type: 'episode', title: 'Pilot 1' },
+                    { ratingKey: 'e2', type: 'episode', title: 'Pilot 2' },
+                    { ratingKey: 'e3', type: 'episode', title: 'Pilot 3' }
+                ];
+                return response({ MediaContainer: { Hub: [
+                    { type: 'movie', more: false, Metadata: [{ ratingKey: 'm1', type: 'movie', title: 'Pilot Film' }] },
+                    { type: 'episode', more: cap < eps.length, Metadata: eps.slice(0, cap) }
+                ] } });
             }
             if (path === '/hubs')
                 return response({ MediaContainer: { Hub: [
@@ -143,10 +156,32 @@ export function run() {
     }).then(() => source.collectionInfo({ containerId: 'p' }, host)).then(info => {
         check(!info.removable, '403 invalidates policy and disables subsequent editing');
         const legacy = createSource({ server: 'http://pms', token: 'server-token' }, { device: {} });
-        const before = calls.length;
-        return fails(() => legacy.suggestions({}, host), 'unsupported_capability')
-            .then(() => fails(() => legacy.collectionInfo({ containerId: 'p' }, host), 'unsupported_capability'))
-            .then(() => fails(() => legacy.runItemAction({ action: 'collection', itemId: '10' }, host), 'unsupported_capability'))
-            .then(() => check(calls.length === before, 'unnegotiated capabilities never perform HTTP'));
+        check(source.describe().capabilities.searchItemTypes === true
+            && !legacy.describe().capabilities.searchItemTypes, 'searchItemTypes is offered only when host declares it');
+        const beforeSearch = calls.length;
+        return Promise.all([
+            source.search({ query: 'Pilot', limit: 2, includeItemTypes: ['Movie', 'Series'] }, host),
+            source.search({ query: 'Pilot', limit: 2, includeItemTypes: ['Episode'] }, host)
+        ]).then(([other, episodes]) => {
+            check(calls.length - beforeSearch === 1, 'parallel split searches share one /hubs/search request');
+            check(other.items.map(r => r.id).join(',') === 'm1' && other.exhausted
+                && episodes.items.map(r => r.id).join(',') === 'e1,e2' && !episodes.exhausted && episodes.cursor === '2',
+                'typed search filters hubs and reports continuation when hub.more is true');
+            return source.search({ query: 'Pilot', limit: 2, cursor: episodes.cursor, includeItemTypes: ['Episode'] }, host);
+        }).then(page2 => {
+            check(page2.items.map(r => r.id).join(',') === 'e3' && page2.exhausted && page2.cursor === null,
+                'typed search paginates episodes to exhaustion');
+            const beforeNone = calls.length;
+            return source.search({ query: 'Pilot', limit: 2, includeItemTypes: ['Person'] }, host).then(empty => {
+                check(empty.items.length === 0 && empty.exhausted && calls.length === beforeNone,
+                    'unsupported item types answer without HTTP');
+            });
+        }).then(() => {
+            const before = calls.length;
+            return fails(() => legacy.suggestions({}, host), 'unsupported_capability')
+                .then(() => fails(() => legacy.collectionInfo({ containerId: 'p' }, host), 'unsupported_capability'))
+                .then(() => fails(() => legacy.runItemAction({ action: 'collection', itemId: '10' }, host), 'unsupported_capability'))
+                .then(() => check(calls.length === before, 'unnegotiated capabilities never perform HTTP'));
+        });
     });
 }
