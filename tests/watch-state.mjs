@@ -127,6 +127,80 @@ function olderHostCompatibility() {
     });
 }
 
+function timelineEndedAndPausedPing() {
+    let timelineResponse = { MediaContainer: {} };
+    let pingStatus = 200;
+    const f = fixture({
+        '/:/timeline': () => respond(timelineResponse),
+        '/video/:/transcode/universal/ping': () => respond({}, pingStatus)
+    });
+    const realNow = Date.now;
+    let now = 1800000000000;
+    Date.now = () => now;
+    let transcodeSession;
+    return f.source.resolve({ itemId: '10', positionTicks: '0', maxBitrate: 2000000, maxHeight: 480,
+        preferredMaxBitrate: 0, preferredMaxHeight: 0, preferRemux: false, unlimitedLocalNetwork: false,
+        videoCodecs: ['h264'], restrictVideoCodecs: false, measuredBitrate: 0, parallelRequests: 1,
+        videoPreviews: false, forceTranscode: false }, f.host).then(result => {
+        transcodeSession = result;
+        return f.source.report({ event: 'start', itemId: '10', playSessionId: transcodeSession.playSessionId,
+            playMethod: transcodeSession.playMethod, positionTicks: '0', rate: 1, audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
+    }).then(reply => {
+        equal(reply, {}, 'normal timeline reply returns empty object');
+        // P3: paused transcode pings immediately, then at most once every 30 s.
+        const pause = () => f.source.report({ event: 'progress', itemId: '10', playSessionId: transcodeSession.playSessionId,
+            playMethod: transcodeSession.playMethod, positionTicks: '100000000', paused: true, rate: 1,
+            audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
+        return pause().then(() => {
+            const pings = f.calls.filter(c => c.path === '/video/:/transcode/universal/ping');
+            equal([pings.length, parameter(pings[0].url, 'session')], [1, transcodeSession.playSessionId],
+                'P3: paused transcode sends ping with session id');
+            now += 10000;
+            return pause();
+        }).then(() => {
+            now += 19000;
+            return pause();
+        }).then(() => {
+            equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, 1,
+                'P3: paused ticks within 30 s do not ping again');
+            now += 1000;
+            pingStatus = 500;
+            return pause();
+        }).then(reply => {
+            equal([f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, reply], [2, {}],
+                'P3: pings again at 30 s and a failed ping does not fail report');
+            // DirectPlay paused sends no transcoder ping.
+            return f.source.report({ event: 'progress', itemId: '10', playSessionId: 'direct-1', playMethod: 'DirectPlay',
+                positionTicks: '100000000', paused: true, rate: 1, audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
+        }).then(() => {
+            equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, 2,
+                'DirectPlay paused never pings the transcoder');
+            // P2: server termination returns ended with server text only and skips ping.
+            now += 60000;
+            pingStatus = 200;
+            timelineResponse = { MediaContainer: { terminationCode: 2013, terminationText: 'Stream limit reached.',
+                playbackState: 'ignore', mdeDecisionCode: 1000, extraSecret: 'must-not-appear' } };
+            return pause();
+        }).then(reply => {
+            equal(reply, { ended: { code: 'playback_terminated', severity: 'error', summary: 'Stream limit reached.' } },
+                'P2: ended carries server text and nothing else of the reply');
+            const serialized = JSON.stringify(reply);
+            check(serialized.indexOf('must-not-appear') < 0 && serialized.indexOf('mdeDecisionCode') < 0
+                && serialized.indexOf('playbackState') < 0, 'P2: no other reply fields leak');
+            equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, 2,
+                'terminated session does not send a transcoder ping');
+            // Termination code without text uses fallback summary.
+            timelineResponse = { MediaContainer: { terminationCode: 2000 } };
+            return f.source.report({ event: 'progress', itemId: '10', playSessionId: transcodeSession.playSessionId,
+                playMethod: transcodeSession.playMethod, positionTicks: '100000000', paused: false, rate: 1,
+                audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
+        }).then(reply => {
+            equal(reply, { ended: { code: 'playback_terminated', severity: 'error', summary: 'The server ended this playback.' } },
+                'P2: terminationCode without text still returns ended');
+        });
+    }).then(() => { Date.now = realNow; }, error => { Date.now = realNow; throw error; });
+}
+
 export function run() {
-    return Promise.resolve().then(bufferingAdvanceAndRestart).then(olderHostCompatibility);
+    return Promise.resolve().then(bufferingAdvanceAndRestart).then(timelineEndedAndPausedPing).then(olderHostCompatibility);
 }

@@ -161,6 +161,7 @@ export function createSource(configuration, sourceHost) {
     let server = customAddress(configuration.server);
     let owned = configuration.owned;
     const sessions = new Map();
+    const pings = new Map();
     let reportingSession;
     let disconnect = null;
     const declared = ["search", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
@@ -327,7 +328,7 @@ export function createSource(configuration, sourceHost) {
             checkCurrent();
             // Some PMS mutations use GET. Repeating them can double-count
             // watched events or change a timeline after its state has moved on.
-            if (method !== 'GET' || path.startsWith('/:/') || path === '/security/token' || /\/(decision|stop)$/.test(path)
+            if (method !== 'GET' || path.startsWith('/:/') || path === '/security/token' || /\/(decision|stop|ping)$/.test(path)
                 || !['network_error', 'http_502', 'http_503', 'http_504', 'origin_denied'].includes(code(error))
                 || known.length === 0 || !serverId)
                 throw error;
@@ -1151,11 +1152,23 @@ export function createSource(configuration, sourceHost) {
                 throw new Error('invalid_report');
             const positionMs = milliseconds(args.positionTicks);
             const restart = args.transition === 'restart';
+            const transcode = (playback.method || args.playMethod) === 'Transcode'
+                || (playback.method || args.playMethod) === 'DirectStream';
             if (args.event === 'start') reportingSession = args.playSessionId;
             const managesQueue = reportingSession === undefined || reportingSession === args.playSessionId;
             if (args.event !== 'stop' && managesQueue)
                 queueReporter.update(args.queue, args.queueIndex);
             if (args.event === 'stop' && playback.stopping) return playback.stopping;
+            const timelineReply = result => {
+                if (args.event === 'stop') return {};
+                const box = container(result);
+                const text = typeof box.terminationText === 'string'
+                    ? box.terminationText.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) : '';
+                const terminated = (box.terminationCode !== undefined && box.terminationCode !== null
+                    && box.terminationCode !== '' && Number(box.terminationCode) !== 0) || text.length > 0;
+                return terminated ? { ended: { code: 'playback_terminated', severity: 'error',
+                    summary: text || 'The server ended this playback.' } } : {};
+            };
             const skipTimeline = args.event === 'stop' && (playback.timelineStopped || restart)
                 || args.event === 'start' && restart;
             const timeline = skipTimeline ? Promise.resolve().then(() => {
@@ -1168,21 +1181,33 @@ export function createSource(configuration, sourceHost) {
                 key: metadata(args.itemId), state: state, time: positionMs,
                 duration: playback.duration, partID: playback.partId,
                 continuing: args.event === 'stop' && args.transition === 'advance' ? 1 : undefined,
-                'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(() => {
+                'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(result => {
                 if (args.event === 'start')
                     playback.started = true;
                 if (args.event === 'stop')
                     playback.timelineStopped = true;
-                return {};
+                return timelineReply(result);
             });
-            if (args.event !== 'stop')
-                return timeline;
+            if (args.event !== 'stop') {
+                if (args.event !== 'progress' || state !== 'paused' || !transcode)
+                    return timeline;
+                return timeline.then(reply => {
+                    const now = Date.now(), last = pings.get(args.playSessionId);
+                    if (reply.ended || (last !== undefined && now - last < 30000))
+                        return reply;
+                    pings.delete(args.playSessionId);
+                    pings.set(args.playSessionId, now);
+                    if (pings.size > 64) pings.delete(pings.keys().next().value);
+                    return request(host, 'GET', (playback.endpoint || '/video/:/transcode/universal/') + 'ping',
+                        { session: args.playSessionId, 'X-Plex-Session-Identifier': args.playSessionId })
+                        .then(() => reply, () => reply);
+                });
+            }
             if (managesQueue && !restart) {
                 queueReporter.stop();
                 reportingSession = null;
             }
-            const transcode = (playback.method || args.playMethod) === 'Transcode'
-                || (playback.method || args.playMethod) === 'DirectStream';
+            pings.delete(args.playSessionId);
             const stop = () => {
                 if (!transcode || playback.transcodeStopped)
                     return Promise.resolve({});
@@ -1325,6 +1350,7 @@ export function createSource(configuration, sourceHost) {
             queueReporter.stop();
             remote.stop();
             sessions.clear();
+            pings.clear();
             closeSocket();
             return {};
         }
