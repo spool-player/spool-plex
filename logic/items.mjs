@@ -190,6 +190,17 @@ function people(raw) {
     return list;
 }
 
+const leafTypes = new Set(['movie', 'episode', 'clip', 'track']);
+const unplayedContainerTypes = new Set(['show', 'season', 'collection']);
+
+function count(value) {
+    if (typeof value === 'string') {
+        if (!/^\d+$/.test(value)) return undefined;
+        value = Number(value);
+    }
+    return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export function item(raw) {
     const id = raw && key(raw.ratingKey);
     if (!id)
@@ -198,14 +209,18 @@ export function item(raw) {
     const episode = raw.type === 'episode';
     const season = raw.type === 'season';
     const track = raw.type === 'track';
-    const leaves = Number(raw.leafCount) || 0;
+    const leaves = count(raw.leafCount) || 0;
+    const viewed = count(raw.viewedLeafCount);
     const result = {
         id: id, title: raw.title || '', sortName: raw.titleSort || raw.title || '', type: type,
         entryId: typeof raw.playlistItemID === 'string' && raw.playlistItemID
             ? raw.playlistItemID : Number.isSafeInteger(raw.playlistItemID) ? String(raw.playlistItemID) : undefined,
         overview: raw.summary || '', year: raw.year || 0, runtimeTicks: ticks(raw.duration),
         resumeTicks: ticks(raw.viewOffset), favorite: Number(raw.userRating) >= 10,
-        played: leaves > 0 ? Number(raw.viewedLeafCount) >= leaves : Number(raw.viewCount) > 0,
+        // Only leaf items fall back to viewCount; container viewCount aggregates episode views.
+        played: leafTypes.has(raw.type) ? Number(raw.viewCount) > 0 : leaves > 0 && viewed !== undefined && viewed >= leaves,
+        unplayedCount: unplayedContainerTypes.has(raw.type) && leaves > 0 && viewed !== undefined
+            ? Math.max(0, leaves - viewed) : undefined,
         playCount: raw.viewCount || 0, datePlayed: date(raw.lastViewedAt), dateCreated: date(raw.addedAt),
         dateUpdated: date(raw.updatedAt), premiereDate: raw.originallyAvailableAt ? raw.originallyAvailableAt + 'T00:00:00Z' : '',
         childCount: raw.childCount || leaves || 0,

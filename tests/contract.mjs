@@ -7,6 +7,7 @@
 
 import { connections, createSource } from '../logic/provider.mjs';
 import { translate } from '../logic/events.mjs';
+import { item } from '../logic/items.mjs';
 import { run as regressions } from './regressions.mjs';
 import { run as catalogue } from './catalogue.mjs';
 import { run as playQueue } from './play-queue.mjs';
@@ -291,6 +292,41 @@ function addressChoice() {
     }).then(chosen => check(chosen.server === own, "as fast as plex.direct, the owner's own address wins"));
 }
 
+function containerWatchedContracts() {
+    step = 'container watched state and unplayed counts';
+    const partial = item({ ratingKey: 's1', type: 'show', childCount: 3, leafCount: 40, viewedLeafCount: 28 });
+    check(!partial.played && partial.unplayedCount === 12 && partial.childCount === 3,
+        'show derives unplayedCount from leaf counts without altering childCount');
+    const stringCounts = item({ ratingKey: 's2', type: 'show', leafCount: '10', viewedLeafCount: '4' });
+    check(!stringCounts.played && stringCounts.unplayedCount === 6, 'string leaf counts are accepted');
+    const done = item({ ratingKey: 's3', type: 'season', leafCount: 10, viewedLeafCount: 10 });
+    check(done.played && done.unplayedCount === 0, 'fully watched season keeps tick and zero unplayedCount');
+    const over = item({ ratingKey: 's4', type: 'show', leafCount: 10, viewedLeafCount: 12 });
+    check(over.played && over.unplayedCount === 0, 'over-counted viewedLeafCount clamps unplayedCount at zero');
+    const box = item({ ratingKey: 'c1', type: 'collection', leafCount: 5, viewedLeafCount: 2 });
+    check(!box.played && box.unplayedCount === 3, 'collection with leaf counts reports unplayedCount');
+    for (const type of ['show', 'season', 'collection', 'playlist', 'album', 'artist']) {
+        const empty = item({ ratingKey: 'e-' + type, type: type, leafCount: 0, viewedLeafCount: 0, viewCount: 5 });
+        check(!empty.played && empty.unplayedCount === undefined,
+            'empty ' + type + ' never falls back to viewCount and omits unplayedCount');
+        const missing = item({ ratingKey: 'm-' + type, type: type, viewCount: 5 });
+        check(!missing.played && missing.unplayedCount === undefined,
+            type + ' without leafCount never falls back to viewCount and omits unplayedCount');
+    }
+    for (const bad of [undefined, null, '', -1, 1.5, true]) {
+        const unknown = item({ ratingKey: 'u1', type: 'show', leafCount: 10, viewedLeafCount: bad, viewCount: 3 });
+        check(!unknown.played && unknown.unplayedCount === undefined,
+            'missing or malformed viewedLeafCount leaves container unplayed and omits unplayedCount');
+    }
+    for (const type of ['movie', 'episode', 'clip', 'track']) {
+        const watched = item({ ratingKey: 'l-' + type, type: type, viewCount: 1, leafCount: 0 });
+        check(watched.played && watched.unplayedCount === undefined,
+            type + ' keeps viewCount fallback and never emits unplayedCount');
+        const unwatched = item({ ratingKey: 'lu-' + type, type: type, viewCount: 0 });
+        check(!unwatched.played && unwatched.unplayedCount === undefined, type + ' with zero views stays unplayed');
+    }
+}
+
 export function run() {
     step = 'connections';
     const ordered = connections([
@@ -539,7 +575,7 @@ export function run() {
             { state: 'stopped', ratingKey: '10' }, { state: 'playing', ratingKey: '11' }] } }, emit, () => later++);
         check(later === 1, 'finished scans become one later change');
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
-    }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(regressions)
+    }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
         .then(multiEpisode).then(reliability);
 }
