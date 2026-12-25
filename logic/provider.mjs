@@ -22,7 +22,6 @@ const sorts = {
     DateCreated: 'addedAt', DateLastContentAdded: 'updatedAt', OfficialRating: 'contentRating',
     PremiereDate: 'originallyAvailableAt', PlayCount: 'viewCount', Runtime: 'duration', DatePlayed: 'lastViewedAt'
 };
-const searchTypes = ['movie', 'show', 'episode', 'artist', 'album', 'track', 'collection'];
 const searchTypeMap = {
     Movie: 'movie', Series: 'show', Episode: 'episode',
     MusicArtist: 'artist', MusicAlbum: 'album', Audio: 'track', BoxSet: 'collection'
@@ -439,19 +438,12 @@ export function createSource(configuration, sourceHost) {
     }
 
     const pendingSearches = new Map();
-    function hubsSearch(host, term, hubLimit) {
-        const cacheKey = term + '\0' + hubLimit;
-        const send = () => request(host, 'GET', '/hubs/search',
-            { query: term, limit: hubLimit, includeCollections: 1, includeGuids: 1 });
-        const existing = pendingSearches.get(cacheKey);
-        if (existing) {
-            return existing.catch(error => {
-                if (['cancelled', 'action_cancelled', 'operation_cancelled'].includes(code(error)))
-                    return send();
-                throw error;
-            });
-        }
-        const pending = send();
+    function hubsSearch(term, limit) {
+        const cacheKey = term + '\0' + limit;
+        // Per-operation HTTP disappears without settling its promise on cancellation.
+        if (pendingSearches.has(cacheKey)) return pendingSearches.get(cacheKey);
+        const pending = request(sourceHost, 'GET', '/hubs/search',
+            { query: term, limit: limit, includeCollections: 1, includeGuids: 1 });
         pendingSearches.set(cacheKey, pending);
         const clear = () => { if (pendingSearches.get(cacheKey) === pending) pendingSearches.delete(cacheKey); };
         pending.then(clear, clear);
@@ -845,31 +837,25 @@ export function createSource(configuration, sourceHost) {
         },
         items: (args, host) => (args.ids || []).length === 0 ? { items: [], cursor: null, exhausted: true }
             : all(host, '/library/metadata/' + args.ids.map(id => segment(String(id))).join(',')),
-        search: (args, host) => {
-            const first = start(args);
-            const limit = Math.min(Math.max(args.limit || 40, 1), 100);
-            const filtered = Array.isArray(args.includeItemTypes);
-            const allowed = filtered
-                ? args.includeItemTypes.map(t => searchTypeMap[t]).filter(Boolean)
-                : searchTypes;
-            if (filtered && allowed.length === 0)
-                return Promise.resolve({ items: [], cursor: null, exhausted: true });
-            const hubLimit = Math.min(first + limit, 1000);
-            return hubsSearch(host, args.query, hubLimit).then(result => {
-                const allRows = [];
-                let more = false;
+        search: args => {
+            const limit = Math.min(Math.max(args.limit || 40, 1), 301);
+            const types = Object.keys(searchTypeMap).filter(type =>
+                (!args.includeItemTypes || args.includeItemTypes.includes(type)) && !(args.excludeItemTypes || []).includes(type));
+            if (!types.length || !args.query) return Promise.resolve({ items: [], cursor: null, exhausted: true });
+            return hubsSearch(args.query, limit).then(result => {
+                const items = [];
+                const more = new Set();
                 for (const hub of records(container(result).Hub)) {
-                    if (!allowed.includes(hub.type)) continue;
-                    if (isTrue(hub.more)) more = true;
+                    const type = types.find(name => searchTypeMap[name] === hub.type);
+                    if (!type) continue;
+                    if (hub.more || Number(hub.totalSize) > records(hub.Metadata).length) more.add(type);
                     for (const raw of records(hub.Metadata)) {
                         if (!itemKey(raw.ratingKey)) continue;
-                        allRows.push(item(raw));
+                        if (items.length < limit) items.push(item(raw));
+                        else more.add(type);
                     }
                 }
-                const items = allRows.slice(first, first + limit);
-                const end = first + items.length;
-                const exhausted = items.length === 0 || (!more && end >= allRows.length) || end >= 1000;
-                return { items: items, cursor: exhausted ? null : String(end), exhausted: exhausted };
+                return { items: items, moreItemTypes: Array.from(more), cursor: null, exhausted: true };
             });
         },
         suggestions: (args, host) => {
