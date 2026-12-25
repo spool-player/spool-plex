@@ -24,12 +24,15 @@ export type SetupContext = {
     purpose: 'addProfile' | 'reconnect';
 };
 
-/** The complete set of current manifest and account capability names. */
+/** The complete set of current manifest and account capability names. A name in
+ * the manifest's `optionalCapabilities` may be newer than the running host:
+ * offer only names present in `host.capabilities`.
+ */
 export type Capability = 'search' | 'userState' | 'reporting' | 'segments' | 'groupPlayback'
     | 'remoteControl' | 'streamQuality' | 'trickplay' | 'speedTest' | 'downloads' | 'downloadTranscode'
     | 'discovery' | 'artworkOwners' | 'suggestions' | 'playbackPreferences' | 'settingsStorage'
     | 'itemActions' | 'collectionEditing' | 'playbackQueueReporting' | 'remoteTargets' | 'httpMetadata'
-    | 'originGrants' | 'lanProbe' | 'accountActivation';
+    | 'originGrants' | 'lanProbe' | 'accountActivation' | 'liveTv';
 /** Strict boolean flags; missing or false account offers disable the capability. */
 export type Capabilities = Readonly<Partial<Record<Capability, boolean>>>;
 
@@ -164,7 +167,12 @@ export type SortBy = 'SortName' | 'Random' | 'CommunityRating' | 'CriticRating' 
 /** The viewer's library filters; each is present only while set. */
 export interface BrowseFilters {
     filters?: ('IsPlayed' | 'IsUnplayed' | 'IsFavorite' | 'IsResumable')[];
+    /** Genres and discrete years match any selected value. Different keys combine with AND. */
     genres?: string[]; years?: string[]; officialRatings?: string[]; tags?: string[]; studioIds?: string[];
+    /** Inclusive release year bounds; each is sent only when explicitly supported. */
+    yearFrom?: number; yearTo?: number;
+    /** Inclusive minimum community rating out of 10; omit unrated items. Explicit opt-in. */
+    minRating?: number;
     seriesStatus?: string[]; videoTypes?: string[]; includeItemTypes?: string[];
     isHd?: boolean; is4K?: boolean; is3D?: boolean; isHdr?: boolean; hasSubtitles?: boolean; hasTrailer?: boolean;
     hasSpecialFeature?: boolean; hasThemeSong?: boolean; hasThemeVideo?: boolean; specialEpisode?: boolean;
@@ -179,15 +187,23 @@ export interface Item {
     entryId?: string;
     title: string;
     type: 'Movie' | 'Series' | 'Season' | 'Episode' | 'Audio' | 'MusicAlbum' | 'MusicArtist' | 'Playlist' | 'BoxSet'
-        | 'Folder' | 'Video' | 'MusicVideo' | 'Book' | 'Photo' | 'PhotoAlbum' | 'TvChannel' | string;
+        | 'Folder' | 'Video' | 'MusicVideo' | 'Book' | 'Photo' | 'PhotoAlbum' | 'TvChannel' | 'TvProgram' | string;
     sortName?: string; overview?: string; year?: number;
     /** 100 ns ticks; send as a decimal string when beyond 2^53. */
     runtimeTicks?: number | string; resumeTicks?: number | string;
-    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number; virtual?: boolean;
+    favorite?: boolean; played?: boolean; playCount?: number; childCount?: number;
+    /** For a series, season or collection: how many of its playable descendants this user has not finished.
+     *  Omit when unknown or when the container has no playable descendants, because 0 shows a watched tick. */
+    unplayedCount?: number;
+    virtual?: boolean;
     datePlayed?: string; dateCreated?: string; dateUpdated?: string; premiereDate?: string; endDate?: string; status?: string;
     seriesId?: string; seriesName?: string; seasonId?: string; season?: number; episode?: number;
+    /** Inclusive ending episode number when one file spans multiple episodes (e.g. episode 1, episodeEnd 2 for E1–E2). */
+    episodeEnd?: number;
     /** Opaque account-local identity of the underlying media file; shared across split episode items backed by one file. */
     mediaFileId?: string;
+    /** Optional item IDs covered by a pre-collapsed multi-episode item; scoped by the host like other item IDs. */
+    coveredItemIds?: string[];
     album?: string; albumId?: string; albumArtist?: string;
     /** Passed back as `{tag}` in the artwork template, or used as-is when it is an https URL and there is no template. */
     posterTag?: string; backdropTag?: string; logoTag?: string; bannerTag?: string; thumbTag?: string;
@@ -200,6 +216,33 @@ export interface Item {
     links?: { name: string; url: string }[];
     people?: { id: string; name: string; type?: string; role?: string; imageTag?: string }[];
     variants?: Variant[];
+    /** False when this source only describes the title and has nothing to play for it, such as a
+     *  catalogue entry with no stream source behind it. Absent or true: playable. Search shows a
+     *  title found on several sources from a playable copy, ranks lookups after playable answers
+     *  as close to the query, and lists them last in the source menu. */
+    playable?: boolean;
+    /** TvChannel: the number viewers tune by, such as "7" or "7.1". */
+    channelNumber?: string;
+    /** TvChannel: an audio-only station. */
+    radio?: boolean;
+    /** TvChannel from `channels`: the programme airing now, when the source knows it. */
+    airing?: Programme;
+    /** TvProgram: the channel it airs on (scoped by the host like other item IDs). Playing an
+     *  airing programme plays this channel. */
+    channelId?: string;
+    /** TvProgram: the channel's name, for cards outside the guide. */
+    channelName?: string;
+    /** TvProgram: half-open airing window in UTC milliseconds since the epoch. */
+    startMs?: number; endMs?: number;
+}
+
+/** One guide cell. `details({itemId: id})` gives the full TvProgram item. */
+export interface Programme {
+    id: string; channelId: string; title: string;
+    /** Half-open airing window in UTC milliseconds since the epoch. */
+    startMs: number; endMs: number;
+    episodeTitle?: string; season?: number; episode?: number; thumbTag?: string;
+    flags?: ('live' | 'premiere' | 'repeat' | 'new' | 'hd' | 'movie' | 'series' | 'news' | 'kids' | 'sports')[];
 }
 
 export interface Variant {
@@ -217,6 +260,33 @@ export interface Stream {
     url?: string;
 }
 
+/** What a server holds for one item, when an answer or an event says so. Each field means what the
+ *  `Item` field of that name means; an absent one says nothing. Spool shows `played`, `resumeTicks`,
+ *  `favorite` and `unplayedCount` at once and reads the other two from listings. */
+export interface UserState {
+    played?: boolean; playCount?: number;
+    resumeTicks?: number | string;
+    favorite?: boolean;
+    unplayedCount?: number;
+    datePlayed?: string;
+}
+
+/** Why a progress report was sent. `tick` is the periodic one. Treat a word you do not know as
+ *  `tick`: Spool sends `tick`, `pause`, `unpause`, `seek`, `track`, `volume` and `background` today. */
+export type ReportReason = 'tick' | 'pause' | 'unpause' | 'seek' | 'track' | 'volume' | 'rate'
+    | 'quality' | 'buffering' | 'background' | 'queue';
+
+/** One play the server never saw, such as one made offline. */
+export interface PastPlay {
+    itemId: string;
+    /** When the viewer stopped, by this device's clock, in ms since the epoch. See "Clocks" in README.md. */
+    deviceAt: number;
+    positionTicks: string;
+    runtimeTicks?: string;
+    /** Whether it counts as watched by the viewer's own threshold; the server may apply its own. */
+    played?: boolean;
+}
+
 /** Merged into every resolve call by Spool. */
 export interface PlaybackContext {
     /** The viewer's pick in the player; 0 is automatic. */
@@ -231,6 +301,10 @@ export interface PlaybackContext {
     parallelRequests: number;
     /** Global seek-preview preference, default true. When false, omit preview descriptors and skip preview-only metadata requests/prefetch. */
     videoPreviews: boolean;
+    /** True when Spool moved to this item itself: the queue went on, or the viewer pressed "next". What
+     *  was chosen for the previous item of the same series may then be used again instead of asking.
+     *  Absent: the viewer opened this item, so ask as usual. */
+    autoAdvance?: boolean;
 }
 
 export interface Resolved {
@@ -250,6 +324,9 @@ export interface Resolved {
      * remux/transcode must not assume the original's size. Omit what is unknown; bitrate 0 is unknown. */
     delivery?: { bitrate?: number; sizeBytes?: number | string; runtimeTicks?: number | string };
     streams?: Stream[]; segments?: Segment[];
+    /** An unending live stream: Spool shows no duration, keeps no resume point or watched state,
+     *  and seeks only within what the stream itself allows. Close server sessions on `report` stop. */
+    live?: boolean;
     /** Native preview loader fetches/caches sheets or one BIF sequence using this account's headers. */
     trickplay?: { width: number; height: number; columns: number; rows: number; count: number; intervalMs: number;
         urlTemplate: string; format?: 'sprites'; headers?: Record<string, string> } |
@@ -257,6 +334,9 @@ export interface Resolved {
 }
 /** Answer resolve with this to show the provider's `picker` screen first; Spool calls resolve again with what it completes with merged in. */
 export interface PickRequest { pick: Record<string, Value> }
+/** Answer resolve with this when there is nothing to play and you can say why. Spool checks it as it checks
+ *  `status` issues and shows it where Play was pressed; an invalid issue reads as the code nothing_to_play. */
+export interface Unavailable { unavailable: AccountIssue }
 
 /** Finite complete media file, original or encoded by the provider's server.
  * HLS/DASH manifests and live streams are not download endpoints.
@@ -278,7 +358,13 @@ export interface DownloadArgs {
     variantId?: string;
 }
 
-export interface Segment { type: 'Intro' | 'Outro' | 'Recap' | 'Preview' | 'Commercial'; startTicks: number | string; endTicks: number | string }
+/** Half-open source-relative bounds in 100 ns ticks. Use decimal strings for large values. */
+export interface Segment {
+    id?: string;
+    type: 'Intro' | 'Outro' | 'Credits' | 'Recap' | 'Preview' | 'Commercial';
+    startTicks: number | string;
+    endTicks: number | string;
+}
 
 // Optional catalogue operations.
 export interface ItemAction {
@@ -305,6 +391,19 @@ export interface CatalogueOperations {
     collectionMove?: Operation<{ containerId: string; entryId: string; index: number; afterEntryId: string | null }, {}>;
 }
 
+// Optional Live TV operations, liveTv capability. Lineups are per account.
+export interface LiveTvOperations {
+    /** The lineup in the source's channel order (number unless `sort` says name), as TvChannel items
+     *  with `channelNumber` and `airing`. Seekable, so the guide can ask for any row. */
+    channels?: Operation<PageArgs & { favoritesOnly?: boolean; favoritesFirst?: boolean; sort?: 'number' | 'name' }, Page>;
+    /** Programmes overlapping [startMs, endMs) on up to 100 channels and at most 24 hours, in start order. */
+    guide?: Operation<{ channelIds: string[]; startMs: number; endMs: number }, { programmes: Programme[] }>;
+    /** Programmes airing now, as TvProgram items. */
+    onNow?: Operation<PageArgs, Page>;
+    /** The span the guide holds data for; without it Spool assumes an hour ago to a week ahead. */
+    guideRange?: Operation<{}, { startMs: number; endMs: number }>;
+}
+
 // Optional preference and application-data operations.
 export interface PreferenceValues {
     /** ISO-639-2, or empty for no preference. */
@@ -318,8 +417,11 @@ export interface PreferenceOperations {
     preferencesWrite?: Operation<{ values: Partial<PreferenceValues> }, {}>;
 }
 export interface ApplicationDataOperations {
-    /** settingsStorage: maxBytes cannot exceed the host's 64 KiB/depth-16 bound. */
-    dataInfo?: Operation<{}, { maxBytes: number; conditionalWrites: boolean }>;
+    /**
+     * settingsStorage: maxBytes is per document and cannot exceed the host's 64 KiB/depth-16 bound.
+     * maxDocuments is how many documents one account may keep (host bound 64); omitted means 1.
+     */
+    dataInfo?: Operation<{}, { maxBytes: number; maxDocuments?: number; conditionalWrites: boolean }>;
     /** key is a canonical application-owned UUID, not a path; found distinguishes absent from null. */
     dataRead?: Operation<{ key: string }, { found: boolean; value?: Value; revision?: string }>;
     /** null expectedRevision is create-if-absent. Unsupported conditions must reject, not be ignored. */
@@ -384,15 +486,27 @@ export interface AccountActivationOperations {
 }
 
 export interface Source extends CatalogueOperations, PreferenceOperations, ApplicationDataOperations,
-    RemoteTargetOperations, AccountActivationOperations {
+    RemoteTargetOperations, AccountActivationOperations, LiveTvOperations {
     /** Required. Artwork templates take {itemId} {type} {tag} {width} {height} {quality} {format}.
-     * Offer every available declared capability, including baseline features.
+     * Offer every available capability in `host.capabilities`, including baseline features.
      * Missing capabilities means no offers; undeclared flags cannot enable features.
      */
-    describe(): { artwork?: string; capabilities?: Capabilities;
+    describe(): { artwork?: string;
+        /** Sent with every picture made from `artwork`, so a token need not be in the address. Only to
+         *  origins this account may reach. See "Artwork headers" in README.md. */
+        artworkHeaders?: Record<string, string>;
+        capabilities?: Capabilities;
+        /** Replaces the line sign-in gave; omit to keep it. */
+        detail?: string;
         activation?: { familyId: string; identityId: string } };
 
-    libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string }[] }>;
+    libraries?: Operation<{}, { items: { id: string; title: string; collectionType?: string; posterTag?: string;
+        /** 'home': shown only as a Home row titled with `title` verbatim, never in the library list, nav or
+         *  library pickers; its header still opens `browse({ parentId })`. The row comes from `latest`, or without
+         *  it from the first page only of `browse({ parentId })` in the provider's order. Collection types that
+         *  get no Latest row (playlists, livetv, boxsets, channels, folders) are not shown. Default 'library';
+         *  any other value means 'library'. */
+        placement?: 'library' | 'home' }[] }>;
     browse?: Operation<PageArgs & { parentId?: string; collectionType?: string; recursive?: boolean; genre?: string;
         studio?: string; sortBy?: SortBy; sortOrder?: 'Ascending' | 'Descending'; filters?: BrowseFilters }, Page>;
     items?: Operation<PageArgs & { ids: string[] }, Page>;
@@ -405,6 +519,10 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     nextUp?: Operation<PageArgs, Page>;
     latest?: Operation<PageArgs & { parentId?: string }, Page>;
     similar?: Operation<PageArgs & { itemId: string }, Page>;
+    /** Playable rows of one kind, and only that kind: a trailers row filled with extras looks right and
+     *  is wrong, so answer a kind you do not have with an empty page. `trailers`: previews of this item.
+     *  `extras`: behind the scenes, deleted scenes and other featurettes. */
+    relatedMedia?: Operation<PageArgs & { itemId: string; kind: 'trailers' | 'extras' }, Page>;
     personItems?: Operation<PageArgs & { personId: string }, Page>;
     /** How a `SortName` listing divides by leading character, so a long library can show and jump to letters
      *  before those rows are loaded. Takes the same arguments as `browse` without paging; `entries` run in
@@ -412,12 +530,17 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     browseIndex?: Operation<{ parentId?: string; collectionType?: string; genre?: string; studio?: string;
         filters?: BrowseFilters }, { entries: { label: string; count: number }[] }>;
     /** `supported` names the BrowseFilters this library honours, as a key or `key:value`
-     *  (`filters:IsPlayed`). When present Spool offers only those; when absent it offers
-     *  every filter except `isHdr`, which is offered only where declared. */
+     *  (`filters:IsPlayed`). When omitted from a facet response, Spool assumes support for
+     *  the original filters except `isHdr`. If this operation is absent, or the source does
+     *  not support a genre, year, rating or watched-state constraint, Spool can match it
+     *  on the browse items; populate their genres, year, communityRating, played and resumeTicks.
+     *  A watched state uses only one of IsPlayed/IsUnplayed/IsResumable; IsUnplayed may include
+     *  in-progress titles, which Spool excludes using their resumeTicks. */
     filterOptions?: Operation<{ parentId: string; collectionType?: string },
         { genres?: string[]; years?: number[]; officialRatings?: string[]; tags?: string[]; supported?: string[] }>;
 
-    resolve?: Operation<PlaybackContext & { itemId: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest>;
+    /** itemType is the item's own type, such as TvChannel. */
+    resolve?: Operation<PlaybackContext & { itemId: string; itemType?: string; variantId?: string; positionTicks: string; forceTranscode: boolean }, Resolved | PickRequest | Unavailable>;
     /** Capability downloads; downloadTranscode additionally allows mode=transcoded.
      * Negotiate only; native code streams the finite file without buffering it.
      * A PickRequest repeats this call with picker answers merged into the arguments.
@@ -428,11 +551,31 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     segments?: Operation<{ itemId: string }, { segments: Segment[] }>;
     /** Requires the declared and account-offered speedTest capability. */
     speedTest?: Operation<{}, SpeedTestResult>;
+    /** `{}` is a full answer. Everything optional may be absent, and then means nothing. */
     report?: Operation<{ event: 'start' | 'progress' | 'stop'; itemId: string; variantId: string; playSessionId: string;
         playMethod: string; positionTicks: string; paused?: boolean; rate: number; volume?: number; muted?: boolean;
         failed?: boolean; audioStreamIndex: number; subtitleStreamIndex: number;
+        /** Progress only. */
+        reason?: ReportReason;
+        /** Progress only: the player is waiting for data. `paused` stays the viewer's wish. */
+        buffering?: boolean;
+        /** Absent while unknown and for a live stream. */
+        runtimeTicks?: string;
+        /** When this position was read, by this device's clock, in ms since the epoch. A report sent
+         *  again keeps it. See "Clocks" in README.md. */
+        deviceAt?: number;
+        /** 'restart': the stop and the start of one play that resolved again, as for another quality.
+         *  'advance': a stop that the next queue item follows. Treat a word you do not know as absent. */
+        transition?: 'restart' | 'advance';
+        /** Absent in a group, whose server owns both. */
+        repeatMode?: 'RepeatNone' | 'RepeatAll' | 'RepeatOne'; shuffled?: boolean;
         /** playbackQueueReporting: immutable membership/order revision, omitted on unchanged progress. */
-        queue?: PlaybackQueueSnapshot; queueIndex?: number }, {}>;
+        queue?: PlaybackQueueSnapshot; queueIndex?: number },
+        /** `ended`: the server ended this play. Spool stops it, shows `summary` as an error, whatever the
+         *  `severity`, without the `action`, and starts nothing else. A falsy value says nothing, so
+         *  `ended: over && {...}` works; any other value ends the play, with a general reason if it is not a
+         *  valid issue. `userState`: what the server holds for this item now. */
+        { ended?: AccountIssue | false | null; userState?: UserState }>;
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
     /** Marking unplayed also clears the resume position on the server. */
@@ -444,6 +587,11 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
      * needs another way to reset it.
      */
     progress?: Operation<{ itemId: string; positionTicks: string }, {}>;
+    /** Capability `userState`. Plays the server did not see: oldest first, at most 50. Give one result per
+     *  play, in order. 'superseded': the server holds something newer for the item, which must stay.
+     *  'rejected': it will never take this one. Throw when it may work later. After a throw or a lost answer
+     *  the same plays come again: one with an `itemId` and `deviceAt` you have recorded must not count twice. */
+    pastPlays?: Operation<{ plays: PastPlay[] }, { results: ('applied' | 'superseded' | 'rejected')[] }>;
 
     /** Manifest `actions` are run here; `pick` shows the picker, then runs again with its result merged in. */
     runItemAction?: Operation<{ action: string; itemId: string; itemType: string; [choice: string]: Value },
@@ -474,17 +622,28 @@ export type GroupAction =
     | { action: 'move'; entryId: string; index: number }
     | { action: 'remove'; entryIds: string[] }
     | { action: 'buffering'; buffering: boolean; playing: boolean; positionTicks: string; entryId: string; at: number }
-    | { action: 'ping'; ms: number };
+    | { action: 'ping'; ms: number }
+    /** The group's repeat and shuffle policy, for every member. */
+    | { action: 'repeat'; mode: 'RepeatNone' | 'RepeatAll' | 'RepeatOne' }
+    | { action: 'shuffle'; value: boolean }
+    /** This member only: the group stops waiting for it while it buffers. */
+    | { action: 'ignoreWait'; value: boolean };
 
-/** `host.emit(type, payload)`. Times are server ms since the epoch. */
+/** `host.emit(type, payload)`. Times are server ms since the epoch. A host ignores an event it does not know. */
 export interface Events {
-    /** Something on the server changed; `itemId` narrows it. */
-    changed: { itemId?: string };
+    /** Something on the server changed; `itemId` narrows it. With `userState`, which needs `itemId`,
+     *  Spool updates the item where it is shown and asks again only for lists it may join, leave or move in. */
+    changed: { itemId?: string; userState?: UserState };
+    /** Watch state may have moved without a `changed` per item, as after a lost connection. Spool fetches
+     *  this account's open item and every account's Continue Watching and Next Up again, at most once per
+     *  5 seconds. */
+    userStateStale: {};
     /** Private credential update. Drafts retain it until successful setup; live
      * accounts persist it. Never forwarded to QML/account events or support reports. */
     configuration: Record<string, Value>;
     /** Replaces all account offers; true enables only declared flags.
-     * Unknown keys or non-boolean values withdraw offers fail-closed.
+     * A non-boolean value withdraws offers fail-closed; unknown keys are ignored,
+     * but hosts up to 0.12 withdraw every offer for one.
      */
     capabilitiesChanged: { capabilities: Capabilities };
     /** Nonfatal playbackQueueReporting status; never credentials or raw server errors. */
@@ -495,29 +654,49 @@ export interface Events {
      * Providers must enforce who may change them. Values are booleans, not credentials or grants.
      */
     activationConfiguration: { configuration: Record<string, boolean> };
+    /** Replaces this account's health notes; an empty list clears them. Spool keeps at most 4. */
+    status: { issues: AccountIssue[] };
     group:
         | { type: 'connected' }
         | { type: 'joined' | 'update'; groupId: string; name: string; state: string; reason?: string; participants: string[]; at?: number }
         | { type: 'participants'; participants: string[] }
         | { type: 'participantJoined' | 'participantLeft'; name: string }
         | { type: 'state'; state: 'Idle' | 'Waiting' | 'Paused' | 'Playing'; reason?: string }
-        | { type: 'queue'; items: { itemId: string; entryId: string }[]; index: number; positionTicks: string; at?: number; reason?: string }
+        | { type: 'queue'; items: { itemId: string; entryId: string }[]; index: number; positionTicks: string; at?: number; reason?: string;
+            repeatMode?: 'RepeatNone' | 'RepeatAll' | 'RepeatOne'; shuffled?: boolean }
         | { type: 'command'; command: 'pause' | 'unpause' | 'seek' | 'stop'; at: number; positionTicks: string; entryId?: string; emittedAt?: number }
         | { type: 'left' }
         | { type: 'error'; code: 'group_missing' | 'access_denied' | 'create_denied' | 'join_denied' | 'disabled' | string };
     remote: RemoteCommand;
 }
 
+/** One health note about an account, shown on its card and its page. */
+export interface AccountIssue {
+    /** Stable snake_case code for diagnostics and de-duplication; never shown. */
+    code: string;
+    /** info: a note, changes nothing. warning: works, something is degraded. error: cannot be used. */
+    severity: 'info' | 'warning' | 'error';
+    /** One plain sentence, at most 120 characters, shown verbatim. No URLs or server text. */
+    summary: string;
+    /** Up to 8 lines of at most 80 characters naming what is affected and why. */
+    details?: string[];
+    /** settings opens this account's settings screen, signIn the reconnect flow, retry restarts it. */
+    action?: 'settings' | 'signIn' | 'retry';
+    /** Button label, at most 24 characters; Spool has a default per action. */
+    actionLabel?: string;
+}
+
 /** Another client asking this one to do something. */
 export type RemoteCommand =
     | { command: 'play'; itemIds: string[]; index?: number; positionTicks?: string; mode?: 'now' | 'next' | 'last' | 'shuffle' }
-    | { command: 'pause' | 'unpause' | 'playPause' | 'stop' | 'next' | 'previous' | 'rewind' | 'fastForward' | 'toggleMute' | 'stats' }
+    | { command: 'pause' | 'unpause' | 'playPause' | 'stop' | 'next' | 'previous' | 'rewind' | 'fastForward' | 'toggleMute' | 'stats'
+        | 'channelUp' | 'channelDown' }
     | { command: 'seek'; positionTicks: string }
     | { command: 'volume'; value: number } | { command: 'volumeStep'; delta: number } | { command: 'mute'; value: boolean }
     | { command: 'audioTrack' | 'subtitleTrack'; index: number }
     | { command: 'repeat'; mode: 'RepeatNone' | 'RepeatAll' | 'RepeatOne' } | { command: 'shuffle'; value: boolean }
     | { command: 'quality'; bitrate: number; height?: number }
-    | { command: 'navigate'; to: 'home' | 'search' | 'settings' | 'toggle-osd' | 'context-menu' | 'fullscreen' }
+    | { command: 'navigate'; to: 'home' | 'search' | 'settings' | 'toggle-osd' | 'context-menu' | 'fullscreen' | 'guide' }
     | { command: 'show'; itemId: string; itemType?: string; title?: string }
     | { command: 'message'; text: string } | { command: 'text'; value: string }
     | { command: 'key'; name: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'select' | 'back' | 'home' | 'end' | 'space' };
@@ -537,12 +716,20 @@ export interface ScreenContext {
     readonly capabilities: Capabilities;
     /** Notifying, device-local boolean options for this activation family; no credentials/grants. */
     readonly activationConfiguration?: Readonly<Record<string, boolean>>;
-    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>>;
+    /** Login requests still reject with the string "network_error". When known,
+     * the host sets the cause on this request before delivering that rejection. */
+    request(operation: string, args?: Record<string, Value>): Promise<Record<string, Value>> & {
+        readonly networkCause?: 'operation_timeout' | 'host_not_found' | 'tls_error';
+    };
     /** Moves `items` into `rows` (a list model with `record` and `title` roles, up to 10,000 rows). */
     requestList(operation: string, args?: Record<string, Value>, append?: boolean): Promise<Record<string, Value>>;
     rows: unknown;
-    /** Login server selection; existing accounts require originGrants and host consent. */
-    allowOrigin(url: string): Promise<void>;
+    /** Login server selection; existing accounts require originGrants and host consent.
+     * `{domain: true}` asks for the URL's registrable domain and its servers (HTTPS/WSS on
+     * port 443, any subdomain) and falls back to the exact origin for a public suffix, an
+     * address, plain HTTP, a local or special-use name, or a wildcard-DNS or per-user
+     * namespace such as nip.io or plex.direct. Resolves what was granted. */
+    allowOrigin(url: string, options?: { domain?: boolean }): Promise<{ domain: string } | { origin: string }>;
     /** lanProbe: explicit login-draft consent; does not authorize an origin. */
     allowLanDiscovery(): Promise<void>;
     /** Cancel this draft's pending discovery/consent without closing password login. */
