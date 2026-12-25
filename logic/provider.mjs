@@ -1151,7 +1151,6 @@ export function createSource(configuration, sourceHost) {
             if (playback.itemId && playback.itemId !== args.itemId)
                 throw new Error('invalid_report');
             const positionMs = milliseconds(args.positionTicks);
-            const restart = args.transition === 'restart';
             const transcode = (playback.method || args.playMethod) === 'Transcode'
                 || (playback.method || args.playMethod) === 'DirectStream';
             if (args.event === 'start') reportingSession = args.playSessionId;
@@ -1161,35 +1160,24 @@ export function createSource(configuration, sourceHost) {
             if (args.event === 'stop' && playback.stopping) return playback.stopping;
             const timelineReply = result => {
                 if (args.event === 'stop') return {};
-                const box = container(result);
-                const text = typeof box.terminationText === 'string'
-                    ? box.terminationText.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120) : '';
-                const terminated = (box.terminationCode !== undefined && box.terminationCode !== null
-                    && box.terminationCode !== '' && Number(box.terminationCode) !== 0) || text.length > 0;
-                return terminated ? { ended: { code: 'playback_terminated', severity: 'error',
-                    summary: text || 'The server ended this playback.' } } : {};
+                const code = Number(container(result).terminationCode);
+                return Number.isInteger(code) && code > 0 ? { ended: { code: 'playback_terminated',
+                    severity: 'error', summary: 'The server ended this playback.' } } : {};
             };
-            const skipTimeline = args.event === 'stop' && (playback.timelineStopped || restart)
-                || args.event === 'start' && restart;
-            const timeline = skipTimeline ? Promise.resolve().then(() => {
-                if (args.event === 'start')
-                    playback.started = true;
-                if (args.event === 'stop')
-                    playback.timelineStopped = true;
-                return {};
-            }) : request(host, 'GET', '/:/timeline', Object.assign({ ratingKey: args.itemId,
-                key: metadata(args.itemId), state: state, time: positionMs,
-                duration: playback.duration, partID: playback.partId,
-                continuing: args.event === 'stop' && args.transition === 'advance' ? 1 : undefined,
-                'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(result => {
-                if (args.event === 'start')
-                    playback.started = true;
-                if (args.event === 'stop')
-                    playback.timelineStopped = true;
-                return timelineReply(result);
-            });
+            const timeline = args.event === 'stop' && playback.timelineStopped ? Promise.resolve({})
+                : request(host, 'GET', '/:/timeline', Object.assign({ ratingKey: args.itemId,
+                    key: metadata(args.itemId), state: state, time: positionMs,
+                    duration: playback.duration, partID: playback.partId,
+                    continuing: args.event === 'stop' && args.transition === 'advance' ? 1 : undefined,
+                    'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(result => {
+                    if (args.event === 'start')
+                        playback.started = true;
+                    if (args.event === 'stop')
+                        playback.timelineStopped = true;
+                    return timelineReply(result);
+                });
             if (args.event !== 'stop') {
-                if (args.event !== 'progress' || state !== 'paused' || !transcode)
+                if (args.event !== 'progress' || state !== 'paused' || !transcode || !args.deviceAt)
                     return timeline;
                 return timeline.then(reply => {
                     const now = Date.now(), last = pings.get(args.playSessionId);
@@ -1203,7 +1191,7 @@ export function createSource(configuration, sourceHost) {
                         .then(() => reply, () => reply);
                 });
             }
-            if (managesQueue && !restart) {
+            if (managesQueue) {
                 queueReporter.stop();
                 reportingSession = null;
             }

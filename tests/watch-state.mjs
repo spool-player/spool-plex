@@ -80,23 +80,30 @@ function bufferingAdvanceAndRestart() {
     ).then(() => {
         const last = f.calls[f.calls.length - 1];
         equal([last.path, parameter(last.url, 'state')], ['/:/timeline', 'buffering'], 'P1: buffering sends state=buffering');
-        // Quality change: restart stop skips stopped timeline but still stops old transcoder; restart start skips playing timeline.
+        // A failed replacement may never start. The old session must be closed at the final position.
         const timelinesBefore = f.calls.filter(c => c.path === '/:/timeline').length;
         const stopsBefore = f.calls.filter(c => c.path === '/video/:/transcode/universal/stop').length;
         return f.source.report({ event: 'stop', itemId: '10', playSessionId: first.playSessionId,
             playMethod: first.playMethod, positionTicks: '60000000', rate: 1, transition: 'restart',
-            audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host).then(() => f.source.resolve({
-            itemId: '10', positionTicks: '60000000', maxBitrate: 2000000, maxHeight: 480,
-            preferredMaxBitrate: 0, preferredMaxHeight: 0, preferRemux: false, unlimitedLocalNetwork: false,
-            videoCodecs: ['h264'], restrictVideoCodecs: false, measuredBitrate: 0, parallelRequests: 1,
-            videoPreviews: false, forceTranscode: false }, f.host)).then(result => {
+            audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host).then(() => {
+            const last = f.calls.filter(c => c.path === '/:/timeline').pop();
+            equal(['state', 'time', 'continuing'].map(k => parameter(last.url, k)), ['stopped', '6000', null],
+                'restart stop saves the last position even without a replacement');
+            return f.source.resolve({
+                itemId: '10', positionTicks: '60000000', maxBitrate: 2000000, maxHeight: 480,
+                preferredMaxBitrate: 0, preferredMaxHeight: 0, preferRemux: false, unlimitedLocalNetwork: false,
+                videoCodecs: ['h264'], restrictVideoCodecs: false, measuredBitrate: 0, parallelRequests: 1,
+                videoPreviews: false, forceTranscode: false }, f.host);
+        }).then(result => {
             second = result;
             return f.source.report({ event: 'start', itemId: '10', playSessionId: second.playSessionId,
                 playMethod: second.playMethod, positionTicks: '60000000', rate: 1, transition: 'restart',
                 audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
         }).then(() => {
-            equal(f.calls.filter(c => c.path === '/:/timeline').length, timelinesBefore,
-                'a restart pair makes no stopped or playing timeline call');
+            const timelines = f.calls.filter(c => c.path === '/:/timeline');
+            equal([timelines.length, parameter(timelines[timelinesBefore + 1].url, 'state'),
+                parameter(timelines[timelinesBefore + 1].url, 'X-Plex-Session-Identifier')],
+                [timelinesBefore + 2, 'playing', second.playSessionId], 'replacement reports its own session');
             equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/stop').length, stopsBefore + 1,
                 'a restart stop still stops the old transcoder');
         });
@@ -151,7 +158,7 @@ function timelineEndedAndPausedPing() {
         equal(reply, {}, 'normal timeline reply returns empty object');
         // P3: paused transcode pings immediately, then at most once every 30 s.
         const pause = () => f.source.report({ event: 'progress', itemId: '10', playSessionId: transcodeSession.playSessionId,
-            playMethod: transcodeSession.playMethod, positionTicks: '100000000', paused: true, rate: 1,
+            playMethod: transcodeSession.playMethod, deviceAt: now, positionTicks: '100000000', paused: true, rate: 1,
             audioStreamIndex: -1, subtitleStreamIndex: -1 }, f.host);
         return pause().then(() => {
             const pings = f.calls.filter(c => c.path === '/video/:/transcode/universal/ping');
@@ -177,20 +184,24 @@ function timelineEndedAndPausedPing() {
         }).then(() => {
             equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, 2,
                 'DirectPlay paused never pings the transcoder');
-            // P2: server termination returns ended with server text only and skips ping.
+            // P2: server termination uses local words and skips ping.
             now += 60000;
             pingStatus = 200;
             timelineResponse = { MediaContainer: { terminationCode: 2013, terminationText: 'Stream limit reached.',
                 playbackState: 'ignore', mdeDecisionCode: 1000, extraSecret: 'must-not-appear' } };
             return pause();
         }).then(reply => {
-            equal(reply, { ended: { code: 'playback_terminated', severity: 'error', summary: 'Stream limit reached.' } },
-                'P2: ended carries server text and nothing else of the reply');
+            equal(reply, { ended: { code: 'playback_terminated', severity: 'error', summary: 'The server ended this playback.' } },
+                'P2: ended excludes server text');
             const serialized = JSON.stringify(reply);
             check(serialized.indexOf('must-not-appear') < 0 && serialized.indexOf('mdeDecisionCode') < 0
                 && serialized.indexOf('playbackState') < 0, 'P2: no other reply fields leak');
             equal(f.calls.filter(c => c.path === '/video/:/transcode/universal/ping').length, 2,
                 'terminated session does not send a transcoder ping');
+            timelineResponse = { MediaContainer: { terminationCode: 0, terminationText: 'Example sentence.' } };
+            return pause();
+        }).then(reply => {
+            equal(reply, {}, 'ordinary server text cannot end playback with a zero code');
             // Termination code without text uses fallback summary.
             timelineResponse = { MediaContainer: { terminationCode: 2000 } };
             return f.source.report({ event: 'progress', itemId: '10', playSessionId: transcodeSession.playSessionId,
@@ -249,7 +260,14 @@ function reconnectAndDatePlayed() {
     });
 }
 
+function legacyConversion() {
+    const f = fixture();
+    return f.source.report({ event: 'progress', itemId: '10', playSessionId: 'older', playMethod: 'Transcode',
+        paused: true, positionTicks: '100000000' }, f.host).then(() =>
+        equal(f.calls.map(c => c.path), ['/:/timeline'], 'legacy pause sends only the timeline'));
+}
+
 export function run() {
     return Promise.resolve().then(bufferingAdvanceAndRestart).then(timelineEndedAndPausedPing)
-        .then(reconnectAndDatePlayed).then(olderHostCompatibility);
+        .then(reconnectAndDatePlayed).then(olderHostCompatibility).then(legacyConversion);
 }
