@@ -1143,30 +1143,41 @@ export function createSource(configuration, sourceHost) {
         report: (args, host) => {
             if (!['start', 'progress', 'stop'].includes(args.event))
                 throw new Error('invalid_report');
-            const state = args.event === 'stop' ? 'stopped' : args.event === 'progress' && args.paused ? 'paused' : 'playing';
+            const state = args.event === 'stop' ? 'stopped'
+                : args.event === 'progress' && args.buffering ? 'buffering'
+                    : args.event === 'progress' && args.paused ? 'paused' : 'playing';
             const playback = sessions.get(args.playSessionId) || {};
             if (playback.itemId && playback.itemId !== args.itemId)
                 throw new Error('invalid_report');
             const positionMs = milliseconds(args.positionTicks);
+            const restart = args.transition === 'restart';
             if (args.event === 'start') reportingSession = args.playSessionId;
             const managesQueue = reportingSession === undefined || reportingSession === args.playSessionId;
             if (args.event !== 'stop' && managesQueue)
                 queueReporter.update(args.queue, args.queueIndex);
             if (args.event === 'stop' && playback.stopping) return playback.stopping;
-            const timeline = args.event === 'stop' && playback.timelineStopped ? Promise.resolve({})
-                : request(host, 'GET', '/:/timeline', Object.assign({ ratingKey: args.itemId,
-                    key: metadata(args.itemId), state: state, time: positionMs,
-                    duration: playback.duration, partID: playback.partId,
-                    'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(() => {
-                    if (args.event === 'start')
-                        playback.started = true;
-                    if (args.event === 'stop')
-                        playback.timelineStopped = true;
-                    return {};
-                });
+            const skipTimeline = args.event === 'stop' && (playback.timelineStopped || restart)
+                || args.event === 'start' && restart;
+            const timeline = skipTimeline ? Promise.resolve().then(() => {
+                if (args.event === 'start')
+                    playback.started = true;
+                if (args.event === 'stop')
+                    playback.timelineStopped = true;
+                return {};
+            }) : request(host, 'GET', '/:/timeline', Object.assign({ ratingKey: args.itemId,
+                key: metadata(args.itemId), state: state, time: positionMs,
+                duration: playback.duration, partID: playback.partId,
+                continuing: args.event === 'stop' && args.transition === 'advance' ? 1 : undefined,
+                'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(() => {
+                if (args.event === 'start')
+                    playback.started = true;
+                if (args.event === 'stop')
+                    playback.timelineStopped = true;
+                return {};
+            });
             if (args.event !== 'stop')
                 return timeline;
-            if (managesQueue) {
+            if (managesQueue && !restart) {
                 queueReporter.stop();
                 reportingSession = null;
             }
