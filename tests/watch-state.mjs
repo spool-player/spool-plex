@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Watch-state contracts for Plex: buffering, advance, restart, timeline replies, paused pings, reconnect and datePlayed.
 import { createSource } from '../logic/provider.mjs';
+import { connect } from '../logic/events.mjs';
+import { item } from '../logic/items.mjs';
 
 const origin = 'https://plex.example:32400';
 const device = { id: 'device-1', name: 'Living Room', app: 'Spool', version: '1.0', platform: 'test', locale: 'en' };
@@ -201,6 +203,53 @@ function timelineEndedAndPausedPing() {
     }).then(() => { Date.now = realNow; }, error => { Date.now = realNow; throw error; });
 }
 
+// Point 8: userStateStale on socket reconnect (not initial open) and datePlayed from lastViewedAt.
+function reconnectAndDatePlayed() {
+    const sockets = [], events = [];
+    let refuse = false;
+    const delays = [];
+    const host = {
+        emit: (type, payload) => events.push([type, payload]),
+        delay: () => new Promise(resolve => delays.push(resolve)),
+        socket: () => {
+            if (refuse) throw new Error('socket_denied');
+            const s = { onopen: null, onmessage: null, onclose: null, closed: false, close() { this.closed = true; } };
+            sockets.push(s);
+            return s;
+        }
+    };
+    const stop = connect(host, 'wss://plex.example:32400/:/websockets/notifications', {});
+    sockets[0].onopen();
+    equal(events, [], 'initial socket open does not emit userStateStale');
+    sockets[0].onclose(1006);
+    delays.shift()();
+    return Promise.resolve().then(() => {
+        check(sockets.length === 2, 'socket reopens after drop');
+        sockets[1].onopen();
+        equal(events, [['userStateStale', {}]], 'reconnected socket emits userStateStale');
+        // After an initial refusal, connecting also emits userStateStale.
+        stop();
+        events.length = 0;
+        sockets.length = 0;
+        refuse = true;
+        const stop2 = connect(host, 'wss://plex.example:32400/:/websockets/notifications', {});
+        refuse = false;
+        delays.shift()();
+        return Promise.resolve().then(() => {
+            sockets[0].onopen();
+            equal(events, [['userStateStale', {}]], 'recovery after refused open emits userStateStale');
+            stop2();
+        });
+    }).then(() => {
+        equal(item({ ratingKey: '1', type: 'movie', title: 'A', lastViewedAt: 1700000000 }).datePlayed,
+            '2023-11-14T22:13:20.000Z', 'datePlayed comes from numeric lastViewedAt');
+        equal(item({ ratingKey: '2', type: 'episode', title: 'B', lastViewedAt: '1700000060' }).datePlayed,
+            '2023-11-14T22:14:20.000Z', 'datePlayed comes from string lastViewedAt');
+        equal(item({ ratingKey: '3', type: 'movie', title: 'C' }).datePlayed, '', 'missing lastViewedAt leaves datePlayed empty');
+    });
+}
+
 export function run() {
-    return Promise.resolve().then(bufferingAdvanceAndRestart).then(timelineEndedAndPausedPing).then(olderHostCompatibility);
+    return Promise.resolve().then(bufferingAdvanceAndRestart).then(timelineEndedAndPausedPing)
+        .then(reconnectAndDatePlayed).then(olderHostCompatibility);
 }

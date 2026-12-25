@@ -27,6 +27,7 @@ export function connect(host, url, headers) {
     let socket = null;
     let stopped = false;
     let failures = 0;
+    let opened = false;
     let pending = false;
     const later = () => {
         if (pending)
@@ -53,7 +54,11 @@ export function connect(host, url, headers) {
             return;
         }
         socket.onopen = () => {
+            const stale = opened || failures > 0;
+            opened = true;
             failures = 0;
+            if (!stopped && stale)
+                host.emit('userStateStale', {});
         };
         socket.onmessage = text => {
             if (stopped) return;
