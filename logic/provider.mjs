@@ -437,19 +437,6 @@ export function createSource(configuration, sourceHost) {
         return request(host, 'GET', path, parameters).then(result => page(result, 0, Number.MAX_SAFE_INTEGER));
     }
 
-    const pendingSearches = new Map();
-    function hubsSearch(term, limit) {
-        const cacheKey = term + '\0' + limit;
-        // Per-operation HTTP disappears without settling its promise on cancellation.
-        if (pendingSearches.has(cacheKey)) return pendingSearches.get(cacheKey);
-        const pending = request(sourceHost, 'GET', '/hubs/search',
-            { query: term, limit: limit, includeCollections: 1, includeGuids: 1 });
-        pendingSearches.set(cacheKey, pending);
-        const clear = () => { if (pendingSearches.get(cacheKey) === pending) pendingSearches.delete(cacheKey); };
-        pending.then(clear, clear);
-        return pending;
-    }
-
     let pendingDeck = null;
     function onDeck() {
         if (!active || stopped) throw new Error('account_locked');
@@ -837,25 +824,27 @@ export function createSource(configuration, sourceHost) {
         },
         items: (args, host) => (args.ids || []).length === 0 ? { items: [], cursor: null, exhausted: true }
             : all(host, '/library/metadata/' + args.ids.map(id => segment(String(id))).join(',')),
-        search: args => {
+        search: (args, host) => {
             const limit = Math.min(Math.max(args.limit || 40, 1), 301);
             const types = Object.keys(searchTypeMap).filter(type =>
                 (!args.includeItemTypes || args.includeItemTypes.includes(type)) && !(args.excludeItemTypes || []).includes(type));
             if (!types.length || !args.query) return Promise.resolve({ items: [], cursor: null, exhausted: true });
-            return hubsSearch(args.query, limit).then(result => {
+            // The operation owns its HTTP request so typing on cancels it, even when the same text is typed again.
+            return request(host, 'GET', '/hubs/search',
+                { query: args.query, limit: limit, includeCollections: 1, includeGuids: 1 }).then(result => {
+                const hubs = records(container(result).Hub)
+                    .filter(hub => types.some(type => searchTypeMap[type] === hub.type))
+                    .map(hub => records(hub.Metadata).filter(raw => itemKey(raw.ratingKey)));
                 const items = [];
-                const more = new Set();
-                for (const hub of records(container(result).Hub)) {
-                    const type = types.find(name => searchTypeMap[name] === hub.type);
-                    if (!type) continue;
-                    if (hub.more || Number(hub.totalSize) > records(hub.Metadata).length) more.add(type);
-                    for (const raw of records(hub.Metadata)) {
-                        if (!itemKey(raw.ratingKey)) continue;
-                        if (items.length < limit) items.push(item(raw));
-                        else more.add(type);
-                    }
+                if (hubs.reduce((count, rows) => count + rows.length, 0) <= limit) {
+                    for (const rows of hubs)
+                        for (const raw of rows) items.push(item(raw));
+                } else {
+                    for (let i = 0; items.length < limit; ++i)
+                        for (const rows of hubs)
+                            if (i < rows.length && items.length < limit) items.push(item(rows[i]));
                 }
-                return { items: items, moreItemTypes: Array.from(more), cursor: null, exhausted: true };
+                return { items: items, cursor: null, exhausted: true };
             });
         },
         suggestions: (args, host) => {

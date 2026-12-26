@@ -44,6 +44,11 @@ export function run() {
             if (path === '/hubs/search') {
                 const m = /[?&]limit=(\d+)/.exec(url);
                 const cap = m ? Number(m[1]) : 10;
+                if (url.includes('query=Love'))
+                    return response({ MediaContainer: { Hub: ['movie', 'album', 'show', 'collection'].map(type => ({
+                        type: type, Metadata: Array.from({ length: type === 'movie' ? 90 : 1 }, (_, i) =>
+                            ({ ratingKey: type + i, type: type, title: 'Love ' + type + i })).slice(0, cap)
+                    })) } });
                 const eps = [
                     { ratingKey: 'e1', type: 'episode', title: 'Pilot 1' },
                     { ratingKey: 'e2', type: 'episode', title: 'Pilot 2' },
@@ -159,16 +164,21 @@ export function run() {
         check(source.describe().capabilities.searchItemTypes === true
             && !legacy.describe().capabilities.searchItemTypes, 'searchItemTypes is offered only when host declares it');
         const beforeSearch = calls.length;
-        const abandoned = { http: () => new Promise(() => {}) };
+        let pending = 0;
+        const abandoned = { http: () => { ++pending; return new Promise(() => {}); } };
         source.search({ query: 'Pilot', limit: 301, excludeItemTypes: ['Episode'] }, abandoned);
         return Promise.all([
             source.search({ query: 'Pilot', limit: 301, excludeItemTypes: ['Episode'] }, host),
             source.search({ query: 'Pilot', limit: 301, includeItemTypes: ['Episode'] }, host)
         ]).then(([other, episodes]) => {
-            check(calls.length - beforeSearch === 1, 'retyping shares a source-owned search after cancellation');
-            check(other.items.map(r => r.id).join(',') === 'm1' && other.exhausted && other.moreItemTypes.join(',') === 'Movie'
+            check(pending === 1 && calls.length - beforeSearch === 2, 'each operation owns its request and retyping starts fresh');
+            check(other.items.map(r => r.id).join(',') === 'm1' && other.exhausted
                 && episodes.items.map(r => r.id).join(',') === 'e1,e2,e3' && episodes.exhausted,
                 'split search filters both ways');
+            return source.search({ query: 'Love', limit: 81, excludeItemTypes: ['Episode'] }, host);
+        }).then(page => {
+            check(page.items.length === 81 && page.items.slice(0, 4).map(row => row.type).join(',') === 'Movie,MusicAlbum,Series,BoxSet',
+                'each matching hub is represented before 90 films can fill the answer');
             const beforeNone = calls.length;
             return source.search({ query: 'Pilot', limit: 2, includeItemTypes: ['Person'] }, host).then(empty => {
                 check(empty.items.length === 0 && empty.exhausted && calls.length === beforeNone,
