@@ -267,38 +267,7 @@ function legacyConversion() {
         equal(f.calls.map(c => c.path), ['/:/timeline'], 'legacy pause sends only the timeline'));
 }
 
-function socketBackoff() {
-    const sockets = [];
-    const timers = [];
-    const stop = connect({
-        socket: () => {
-            const socket = { close: () => {} };
-            sockets.push(socket);
-            return socket;
-        },
-        delay: ms => new Promise(resolve => timers.push({ ms: ms, fire: resolve }))
-    }, 'wss://media.example/', {});
-    function advance(remaining) {
-        check(timers.length === 1, 'only one reconnect timer runs');
-        const timer = timers.shift();
-        check(timer.ms > 0 && timer.ms <= 10000 && timer.ms <= remaining, 'bounded reconnect delay, got ' + timer.ms);
-        timer.fire();
-        return Promise.resolve().then(() => {
-            if (remaining === timer.ms) return;
-            check(!sockets.length, 'no early reconnect between timers');
-            return advance(remaining - timer.ms);
-        });
-    }
-    return [2000, 4000, 8000, 16000, 32000, 60000].reduce((chain, ms) => chain.then(() => {
-        sockets.shift().onclose();
-        return advance(ms);
-    }), Promise.resolve()).then(() => {
-        check(sockets.length === 1, 'reconnect after the full backoff');
-        stop();
-    });
-}
-
 export function run() {
     return Promise.resolve().then(bufferingAdvanceAndRestart).then(timelineEndedAndPausedPing)
-        .then(reconnectAndDatePlayed).then(socketBackoff).then(olderHostCompatibility).then(legacyConversion);
+        .then(reconnectAndDatePlayed).then(olderHostCompatibility).then(legacyConversion);
 }

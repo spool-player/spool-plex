@@ -39,16 +39,9 @@ export function connect(host, url, headers) {
                 host.emit('changed', {});
         }, () => { pending = false; });
     };
-    function reopenAfter(ms) {
-        host.delay(Math.min(ms, 10000)).then(() => {
-            if (stopped) return;
-            if (ms > 10000) reopenAfter(ms - 10000);
-            else open();
-        }, () => {});
-    }
     function retry() {
         failures += 1;
-        reopenAfter(Math.min(60, 2 ** Math.min(failures, 6)) * 1000);
+        host.delay(Math.min(60, 2 ** Math.min(failures, 6)) * 1000).then(open, () => {});
     }
     function open() {
         if (stopped)
