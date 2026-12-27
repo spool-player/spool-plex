@@ -455,7 +455,7 @@ export function createSource(configuration, sourceHost) {
 
     function accountPolicy(host) {
         if (!policy)
-            policy = request(host, 'GET', '/').then(result => container(result), error => {
+            policy = request(sourceHost.http ? sourceHost : host, 'GET', '/').then(container).catch(error => {
                 policy = null;
                 throw error;
             });

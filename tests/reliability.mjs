@@ -91,6 +91,19 @@ function socketRetry() {
     }).then(() => check(attempts === 3, 'signing out cancels a pending retry, got ' + attempts));
 }
 
+function cancelledMenu() {
+    let probes = 0;
+    const host = { device: {}, capabilities: { itemActions: true }, http: url => {
+        if (url === server + '/') ++probes;
+        return Promise.resolve(box({ Metadata: [{ ratingKey: '10', type: 'movie' }] }));
+    } };
+    const source = createSource({ server: server, token: 'fixture', serverId: 'machine' }, host);
+    source.itemActions({ itemId: '10' }, { http: () => new Promise(() => {}) });
+    const reopened = source.itemActions({ itemId: '10' }, host);
+    check(probes === 1, 'a closed menu must not own the shared account policy');
+    return reopened.then(result => check(result.actions.length, 'the second menu loads'));
+}
+
 export function run() {
-    return oneGenreRequest().then(socketRetry);
+    return oneGenreRequest().then(socketRetry).then(cancelledMenu);
 }
