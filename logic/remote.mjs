@@ -66,7 +66,7 @@ export function createRemote(options) {
             });
         };
     }
-    function peerRequest(operationHost, peer, ticket, path, parameters, data) {
+    function peerRequest(operationHost, peer, ticket, path, parameters, read) {
         current(peer, ticket);
         if (++commandId > Number.MAX_SAFE_INTEGER) throw new Error('remote_sequence_exhausted');
         const command = commandId;
@@ -75,10 +75,13 @@ export function createRemote(options) {
         if (url.length > 8192) throw new Error('remote_request_limit');
         // No account token, Home token, PMS token, or cloud resource accessToken
         // ever goes into these headers. playMedia alone carries delegation.
-        return http(operationHost, url, { headers: { Accept: 'application/xml',
+        const request = { headers: { Accept: 'application/xml',
             'X-Plex-Client-Identifier': controller, 'X-Plex-Device-Name': text(device.name || 'Spool'),
             'X-Plex-Product': 'Spool', 'X-Plex-Target-Client-Identifier': peer.id },
-        responseHeaders: ['X-Plex-Client-Identifier'] }).then(response => {
+        responseHeaders: ['X-Plex-Client-Identifier'] };
+        // Companion commands change player state even though they use GET.
+        if (!read) request.retry = false;
+        return http(operationHost, url, request).then(response => {
             current(peer, ticket);
             if (response.status === 401 || response.status === 403) throw new Error('target_unauthorized');
             if (response.status < 200 || response.status >= 300) throw new Error('target_http_' + response.status);
@@ -86,7 +89,7 @@ export function createRemote(options) {
             if (identity && identity !== peer.id || path === '/player/timeline/poll' && identity !== peer.id)
                 throw new Error('target_identity_mismatch');
             // Successful commands may legitimately contain an empty body or OK.
-            return data ? parseXml(response.body) : {};
+            return read ? parseXml(response.body) : {};
         });
     }
     function allows(peer, command) { return peer.capabilities.indexOf(command) >= 0; }

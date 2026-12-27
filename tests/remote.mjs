@@ -160,6 +160,25 @@ function attach(fixture) {
         return fixture.source.remoteConnect({ targetId: 'peer' }, fixture.host);
     });
 }
+function lostPeerReplies() {
+    const f = fixture();
+    return attach(f).then(() => {
+        // Deliver the GET, lose the first answer and let the host replay eligible reads.
+        const wire = f.host.http;
+        f.host.http = (url, options) => wire(url, options).then(() => {
+            if (options.retry === false) throw new Error('network_error');
+            return wire(url, options);
+        });
+        f.calls.length = 0;
+        return fails(() => f.source.remoteControl({ targetId: 'peer', control: 'moveUp' }, f.host), 'network_error');
+    }).then(() => {
+        check(f.calls.filter(call => call.path === '/player/navigation/moveUp').length === 1,
+            'a lost reply must not move the selection twice');
+        return f.source.remoteState({ targetId: 'peer' }, f.host);
+    }).then(() => check(f.calls.filter(call => call.path === '/player/timeline/poll').length === 2,
+        'a lost timeline read is repeated'));
+}
+
 export function run() {
     xml();
     const f = fixture();
@@ -167,7 +186,7 @@ export function run() {
     const readState = () => f.source.remoteState({ targetId: 'peer', videoPreviews: true }, f.host);
     let stale;
     let firstCursor;
-    return f.source.remoteTargets({}, f.host).then(result => {
+    return lostPeerReplies().then(() => f.source.remoteTargets({}, f.host)).then(result => {
         check(result.targets.length === 1 && result.targets[0].id === 'peer', 'deduplicates account targets and excludes this installation');
         check(result.targets[0].origins[0] === player && !f.calls.some(call => call.base === player), 'discovery prefers HTTPS without contacting unconsented peers');
         return fails(() => f.source.remoteConnect({ targetId: 'peer' }, f.host), 'origin_denied');
