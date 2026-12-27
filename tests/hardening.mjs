@@ -135,6 +135,33 @@ function boundedFallback() {
         'a late direct response cannot overwrite the completed relay choice'));
 }
 
+function closeProbeReplies() {
+    const now = Date.now;
+    let clock = 0;
+    const local = deferred();
+    const f = fixture(call => {
+        if (call.origin === primary) return box({}, 503);
+        if (call.path === '/library/sections') return box({ Directory: [{ key: 1, title: call.origin }] });
+        if (call.origin === backup) return local.promise;
+        return Promise.resolve().then(() => { clock = 101; return machine(); });
+    });
+    let wait;
+    f.host.delay = ms => {
+        if (ms === 4000) return new Promise(() => {});
+        wait = ms;
+        // The local address answers 50 ms after the first reply. A rejected
+        // fractional timer closes the race before that response is parsed.
+        Promise.resolve().then(() => { clock = 151; local.resolve(machine()); });
+        return Number.isInteger(ms) ? new Promise(() => {}) : Promise.reject('invalid_delay');
+    };
+    const source = f.source({ connections: [{ uri: backup, local: true }, { uri: other }] });
+    Date.now = () => clock;
+    return source.libraries({}, f.host).then(result => {
+        check(result.items[0].title === backup, 'the nearby local reply wins after a 101 ms remote probe');
+        check(wait === 101, 'round the 100.5 ms preference window to a whole millisecond');
+    }).then(() => { Date.now = now; }, error => { Date.now = now; throw error; });
+}
+
 function approvedSetup() {
     const f = fixture(call => {
         if (call.origin === cloud && call.path === '/api/v2/pins/7') return json({ authToken: 'linked' });
@@ -443,7 +470,8 @@ function staleNotifications() {
 }
 
 export function run() {
-    return pinLifecycle().then(approvedSetup).then(boundedFallback).then(concurrentFallback).then(authorizationAndReplay).then(sharedShelves)
+    return pinLifecycle().then(approvedSetup).then(boundedFallback).then(closeProbeReplies).then(concurrentFallback)
+        .then(authorizationAndReplay).then(sharedShelves)
         .then(partialCatalogue).then(playbackAndCleanup).then(reportingQueueIsolation).then(oversizedHomeProof).then(safeFailures)
         .then(addressesAndQueueWindows).then(staleNotifications);
 }

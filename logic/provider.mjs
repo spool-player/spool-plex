@@ -260,7 +260,8 @@ export function createSource(configuration, sourceHost) {
         let settle = null;
         const done = new Promise(resolve => { settle = resolve; });
         const near = fastest => fastest * 1.5 + 50;
-        host.delay(4000).then(() => settle(), () => settle());
+        const deadlineMs = 4000;
+        host.delay(deadlineMs).then(() => settle(), () => settle());
         function worker() {
             if (settled || stopped || next >= candidates.length) return Promise.resolve();
             const index = next++;
@@ -270,11 +271,14 @@ export function createSource(configuration, sourceHost) {
                     ? 'ok' : 'home_server_identity_mismatch', error => code(error))
                 .then(result => {
                     if (settled) return null;
-                    const ms = Date.now() - began;
+                    const ms = Math.max(0, Date.now() - began);
                     const first = result === 'ok' && !candidates[index].relay
                         && !results.some((r, i) => r && r.result === 'ok' && !candidates[i].relay);
                     results[index] = { result: result, ms: ms };
-                    if (first) host.delay(near(ms) - ms).then(() => settle(), () => settle());
+                    if (first) {
+                        const wait = Math.min(deadlineMs, Math.round(near(ms) - ms));
+                        host.delay(wait).then(() => settle(), () => settle());
+                    }
                     return worker();
                 });
         }
