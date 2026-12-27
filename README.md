@@ -421,7 +421,7 @@ To try a checkout in Spool without releasing it, configure Spool with
 
 ## Releasing
 
-**0.2.5 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
+**0.2.6 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
 files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
 change), together with the protocol hardening on `main`. It also makes one genre
 request per library instead of one per genre, and retries a refused notification socket.
