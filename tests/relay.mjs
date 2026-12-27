@@ -127,8 +127,45 @@ function directProbeFails(failure) {
         .download({ mode: 'original' });
 }
 
+function relayTracks() {
+    const part = { id: 3, key: '/library/parts/3/file.mkv', Stream: [
+        { id: 20, streamType: 1, index: 0, codec: 'h264' }, { id: 21, streamType: 2, index: 4 },
+        { id: 22, streamType: 3, index: 7 }, { id: 23, streamType: 3, key: '/library/streams/23.srt' }] };
+    const choice = held();
+    let moved = false;
+    const f = fixture(relayed, 'movie', 20000, { directAnswers: true, answer: url => {
+        if (!url.startsWith(relayed)) return;
+        if (url.includes('/library/metadata/1')) return moved ? Promise.reject(new Error('network_error'))
+            : Promise.resolve(ok({ Metadata: [{ ratingKey: '1', type: 'movie', Media: [{ id: 2, bitrate: 20000, Part: [part] }] }] }));
+        if (url.includes('/library/parts/3?')) {
+            choice.ask();
+            return choice.answer;
+        }
+        if (url.includes('/decision')) return Promise.resolve(ok({ Metadata: [{ Media: [{ bitrate: 1700, Part: [{
+            decision: 'transcode', Stream: [{ streamType: 1, codec: 'h264', decision: 'transcode' },
+                { streamType: 2, id: 21 }, { streamType: 3, id: 22, decision: 'burn' }] }] }] }] }));
+    } });
+    const pending = f.resolve({ audioStreamIndex: 4, subtitleStreamIndex: 7 });
+    return choice.asked.then(() => {
+        moved = true;
+        return f.resolve({});
+    }).then(other => {
+        check(other.url.startsWith(direct), 'a concurrent read moved to the direct connection');
+        choice.give(ok({}));
+        return pending;
+    }).then(result => {
+        const put = f.calls.find(url => url.includes('/library/parts/3?'));
+        check(parameter(put, 'audioStreamID') === '21' && parameter(put, 'subtitleStreamID') === '22',
+            'the relay receives the original part selections');
+        transcodes(result, 1700, 'a track change keeps the relay target');
+        check(result.url.startsWith(relayed) && result.audioStreamIndex === 4 && result.subtitleStreamIndex === 7
+            && result.streams.some(track => track.url === relayed + '/library/streams/23.srt')
+            && String(result.conversionReasons) === 'bitrateLimit', 'decision, delivered tracks, sidecar and reason stay with the relay');
+    });
+}
+
 export function run() {
-    return fixture(relayed, 'movie', 20000).resolve({}).then(result => {
+    return relayTracks().then(() => fixture(relayed, 'movie', 20000).resolve({})).then(result => {
         transcodes(result, 1700, 'an unlimited 20 Mbps film is transcoded to what the relay carries');
         check(parameter(result.url, 'location') === 'wan', 'a relay is still a remote location');
         return fixture(relayed, 'movie', 20000).resolve({ preferredMaxBitrate: 8000000, unlimitedLocalNetwork: true });

@@ -55,6 +55,13 @@ export function playbackPlan(media, context, local, isVideo = true, relay = fals
     const transcode = Boolean(context.forceTranscode || !fits || !decodable);
     if (transcode && isVideo && context.restrictVideoCodecs && codecs.indexOf('h264') < 0)
         throw new Error('unsupported_transcode_codec');
+    const reasons = [];
+    if (bitrate > ceiling)
+        reasons.push('bitrateLimit');
+    if (isVideo && heightLimit && height > heightLimit)
+        reasons.push('resolution');
+    if (codec && !decodable)
+        reasons.push('videoCodec');
     const resolutionHeight = heightLimit && height ? Math.min(heightLimit, height) : heightLimit || height;
     const width = wholeNumber((video && video.width) || media.width);
     const resolutionWidth = width && height ? Math.floor(width * resolutionHeight / height / 2) * 2
@@ -67,7 +74,7 @@ export function playbackPlan(media, context, local, isVideo = true, relay = fals
         // output slightly over it is still played while the relay can carry it,
         // but never over a picked, saved or measured limit.
         outputCeiling: maxBitrate(context, local, relay ? relayLink : undefined),
-        height: heightLimit, isVideo: isVideo,
+        height: heightLimit, isVideo: isVideo, reasons: reasons,
         source: { bitrate: bitrate, width: width, height: height, sizeBytes: sizeBytes,
             runtimeTicks: runtimeTicks(media.duration) || partRuntimeTicks },
         // File duration belongs to this part, never the movie or edition timeline.

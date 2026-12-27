@@ -264,6 +264,7 @@ function playbackFollowupContracts() {
     const raw = { ratingKey: 'quality', type: 'movie', duration: 100000,
         Media: [{ id: 1, videoResolution: '4k', bitrate: 5935, width: 3840, height: 1608, videoCodec: 'hevc',
             Part: [{ id: 2, key: '/library/parts/2/file.mkv?opaque=value&download=0', size: 8388608 }] }] };
+    let reason;
     let timelineStatus = 200;
     let stopStatus = 404;
     let timelines = 0;
@@ -272,9 +273,9 @@ function playbackFollowupContracts() {
         ['GET ' + local + '/library/metadata/quality']: () => {
             return respond({ MediaContainer: { Metadata: [raw] } });
         },
-        ['GET ' + local + '/video/:/transcode/universal/decision']: { MediaContainer: {
-            Metadata: [{ Media: [{ bitrate: 4000, Part: [{ decision: 'transcode',
-                Stream: [{ streamType: 1, codec: 'h264', height: 720, decision: 'transcode' }] }] }] }] } },
+        ['GET ' + local + '/video/:/transcode/universal/decision']: () => respond({ MediaContainer: {
+            directPlayDecisionText: reason, Metadata: [{ Media: [{ bitrate: 4000, Part: [{ decision: 'transcode',
+                Stream: [{ streamType: 1, codec: 'h264', height: 720, decision: 'transcode' }] }] }] }] } }),
         ['GET ' + local + '/:/timeline']: () => { ++timelines; return respond({}, timelineStatus); },
         ['GET ' + local + '/video/:/transcode/universal/stop']: () => { ++stops; return respond({}, stopStatus); }
     });
@@ -299,6 +300,23 @@ function playbackFollowupContracts() {
             'a remux preference must not accept a lossy server profile or replace the fresh original analysis');
         return source.resolve({ itemId: 'quality', positionTicks: '437000000', forceTranscode: true }, fixture.host);
     }).then(result => {
+        check(result.conversionReasons === undefined, 'forced playback alone supplies no reason');
+        reason = 'Audio codec dts is not supported';
+        return source.resolve({ itemId: 'quality', forceTranscode: true }, fixture.host);
+    }).then(result => {
+        check(String(result.conversionReasons) === 'audioCodec', 'normalize the server decision');
+        reason = 'Not enough bandwidth';
+        return source.resolve({ itemId: 'quality', forceTranscode: true }, fixture.host);
+    }).then(result => {
+        check(String(result.conversionReasons) === 'bitrateLimit', 'bandwidth decision');
+        reason = 'Cannot play video codec hevc';
+        return source.resolve({ itemId: 'quality', forceTranscode: true }, fixture.host);
+    }).then(result => {
+        check(String(result.conversionReasons) === 'videoCodec', 'cannot play decision');
+        reason = 'Unrecognized detail';
+        return source.resolve({ itemId: 'quality', positionTicks: '437000000', forceTranscode: true }, fixture.host);
+    }).then(result => {
+        check(String(result.conversionReasons) === 'other', 'never return unknown server text');
         session = result;
         check(session.timelineOriginTicks === '437000000' && session.url.indexOf('offset=43.7') > 0,
             'fractional server resume owns the whole offset, leaving no initial mpv seek');
@@ -645,6 +663,8 @@ export function run() {
     }).then(result => {
         check(result.playMethod === 'Transcode' && result.url.indexOf(local + '/video/:/transcode/universal/start.m3u8?') === 0,
             'what this device cannot play is transcoded');
+        check(String(result.conversionReasons) === 'bitrateLimit,resolution,videoCodec',
+            'all known limits explain conversion');
         check(result.source.bitrate === 40000000 && result.source.height === 2160
             && result.source.sizeBytes === undefined && result.source.runtimeTicks === '71000000000',
             'transcoding retains selected original demand and omits its unsafe numeric file size');

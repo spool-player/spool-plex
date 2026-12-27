@@ -75,6 +75,30 @@ export function headers(device, token) {
     return result;
 }
 
+// Only use a reason the server reports as a constraint. Success messages
+// can describe the output format or bitrate, and must never reach the UI.
+const decisionReasons = [
+    [/bitrate|bandwidth/i, 'bitrateLimit'], [/resolution/i, 'resolution'],
+    [/video codec/i, 'videoCodec'], [/audio codec/i, 'audioCodec'],
+    [/container/i, 'container'], [/burn.*subtitle|subtitle.*burn/i, 'subtitlesBurnedIn']
+];
+
+function conversionReasons(limits, decision) {
+    const reasons = new Set(limits);
+    for (const field of ['directPlayDecisionText', 'mdeDecisionText', 'generalDecisionText', 'transcodeDecisionText']) {
+        const text = decision && decision[field];
+        if (typeof text !== 'string' || !text.trim())
+            continue;
+        const constraint = /not (supported|available|enough)|cannot|unsupported|incompatible|exceed|too (high|many)|limit|insufficient|burn/i;
+        const matches = constraint.test(text) ? decisionReasons.filter(([pattern]) => pattern.test(text)) : [];
+        if (!matches.length)
+            reasons.add('other');
+        for (const [, name] of matches)
+            reasons.add(name);
+    }
+    return reasons.size ? Array.from(reasons) : undefined;
+}
+
 // Local addresses, then ones the owner set up (a custom access URL), then
 // plex.direct's remote ones, then Plex's relay. Advertised local addresses
 // also get an HTTP fallback when the plex.direct certificate fails.
@@ -1097,7 +1121,7 @@ export function createSource(configuration, sourceHost) {
                         + plan.height + '&isRequired=true)';
                 const service = allowIva && ivaPath(part.key);
                 const sourceTracks = tracks(part, address);
-                function resolved(outputPart, method, outputBitrate, sent = {}) {
+                function resolved(outputPart, method, outputBitrate, sent = {}, decision) {
                     const bitrate = Number(outputBitrate) * 1000;
                     const delivery = method === 'DirectPlay' ? plan.delivery
                         : Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 1000000000000 ? { bitrate: bitrate } : undefined;
@@ -1112,6 +1136,7 @@ export function createSource(configuration, sourceHost) {
                             'X-Plex-Session-Identifier': session },
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
                         audioStreamIndex: sent.audio, subtitleStreamIndex: sent.subtitle,
+                        conversionReasons: method === 'DirectPlay' ? undefined : conversionReasons(plan.reasons, decision),
                         source: plan.source, delivery: delivery,
                         timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
                         container: method === 'DirectPlay' ? selected.container || part.container || '' : 'mpegts',
@@ -1201,7 +1226,7 @@ export function createSource(configuration, sourceHost) {
                     if (args.restrictVideoCodecs && outputVideo && (args.videoCodecs || [])
                         .map(c => String(c).trim().toLowerCase()).indexOf(String(outputVideo.codec || '').toLowerCase()) < 0)
                         throw new Error('unsupported_transcode_codec');
-                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate, sentTracks(outputPart));
+                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate, sentTracks(outputPart), box);
                 });
             });
         },
