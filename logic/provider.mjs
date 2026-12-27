@@ -377,6 +377,23 @@ export function createSource(configuration, sourceHost) {
         activeAccountToken: activeAccountToken,
         linkedAccountToken: configuration.linkedAccountToken || '' });
     let remote = makeRemote();
+    // A part's tracks beside their raw records, numbered as resolve and report
+    // name them. A subtitle file has no index in the part and gets one of its own.
+    function tracks(part) {
+        const rows = records(part.Stream).map(raw => ({ raw: raw, value: stream(raw) }));
+        const embedded = new Set(rows.filter(row => !row.value.external).map(row => row.value.index));
+        let sidecarIndex = 10000;
+        return rows.filter(({ raw, value }) => {
+            if (!value.external) return value.type;
+            const path = resourcePath(raw.key, /^\/library\/streams\/\d+(?:\.[a-z0-9]{1,12})?$/i);
+            if (!path) return false;
+            while (embedded.has(sidecarIndex)) ++sidecarIndex;
+            value.index = sidecarIndex++;
+            value.url = server + path;
+            return true;
+        });
+    }
+
     function serverResources(resources) {
         const seen = new Set();
         if (!Array.isArray(resources)) throw new Error('invalid_response');
@@ -1021,22 +1038,8 @@ export function createSource(configuration, sourceHost) {
                     parameters['X-Plex-Client-Profile-Extra'] =
                         'add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value='
                         + plan.height + '&isRequired=true)';
-                function streams(outputPart) {
-                    const rawStreams = records(outputPart.Stream);
-                    const mapped = rawStreams.map(stream);
-                    const embedded = new Set(mapped.filter(value => !value.external).map(value => value.index));
-                    let sidecarIndex = 10000;
-                    return mapped.filter((value, i) => {
-                        if (!value.external) return value.type;
-                        const path = resourcePath(rawStreams[i].key, /^\/library\/streams\/\d+(?:\.[a-z0-9]{1,12})?$/i);
-                        if (!path) return false;
-                        while (embedded.has(sidecarIndex)) ++sidecarIndex;
-                        value.index = sidecarIndex++;
-                        value.url = server + path;
-                        return true;
-                    });
-                }
-                function resolved(outputPart, method, outputBitrate) {
+                const sourceTracks = tracks(part);
+                function resolved(outputPart, method, outputBitrate, sent = {}) {
                     const bitrate = Number(outputBitrate) * 1000;
                     const delivery = method === 'DirectPlay' ? plan.delivery
                         : Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 1000000000000 ? { bitrate: bitrate } : undefined;
@@ -1049,10 +1052,17 @@ export function createSource(configuration, sourceHost) {
                         headers: { 'X-Plex-Token': token, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                             'X-Plex-Session-Identifier': session },
                         variantId: String(selected.id), playSessionId: session, playMethod: method,
+                        audioStreamIndex: sent.audio, subtitleStreamIndex: sent.subtitle,
                         source: plan.source, delivery: delivery,
                         timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
                         container: method === 'DirectPlay' ? selected.container || part.container || '' : 'mpegts',
-                        streams: streams(outputPart), segments: segments(raw),
+                        // The server picks one audio track for a converted stream. The file's
+                        // own tracks are listed, so another one can be asked for.
+                        streams: (outputPart === part ? sourceTracks : tracks(outputPart)
+                            .filter(track => track.value.type === 'Video')
+                            .concat(sourceTracks.filter(track => track.value.type !== 'Video')))
+                            .map(track => track.value),
+                        segments: segments(raw),
                         trickplay: args.videoPreviews && kind === 'video' ? trickplay(part, server, { 'X-Plex-Token': token }) : undefined
                     };
                 }
@@ -1060,9 +1070,51 @@ export function createSource(configuration, sourceHost) {
                     return resolved(part, 'DirectPlay');
                 if (kind === 'music')
                     return resolved({ Stream: [] }, 'Transcode');
+                const wanted = (type, number) => Number.isInteger(number) && number >= 0
+                    ? sourceTracks.find(track => track.value.type === type && track.value.index === number) : undefined;
+                const audio = wanted('Audio', args.audioStreamIndex);
+                const subtitle = wanted('Subtitle', args.subtitleStreamIndex);
+                // Sidecar subtitles play separately. The server draws embedded subtitles into the picture.
+                const burned = subtitle && !subtitle.value.external ? subtitle : undefined;
+                // A remux may still fall back to the original. Play it directly before changing a saved selection.
+                if (plan.directStream && (burned || audio && !isTrue(audio.raw.selected)))
+                    return resolved(part, 'DirectPlay');
+                if (args.subtitleStreamIndex !== undefined)
+                    parameters.subtitles = burned ? 'burn' : 'none';
+                // PMS stores the user's selection on the part. Never ask it to burn an unidentified track.
+                const selection = {};
+                const partId = itemKey(part.id);
+                const select = (parameter, track) => {
+                    if (!track || isTrue(track.raw.selected)) return;
+                    const id = itemKey(track.raw.id);
+                    if (/^[1-9]\d*$/.test(partId) && /^[1-9]\d*$/.test(id)) selection[parameter] = id;
+                    else if (track === burned) parameters.subtitles = 'none';
+                };
+                select('audioStreamID', audio);
+                select('subtitleStreamID', burned);
+                const selecting = !Object.keys(selection).length ? Promise.resolve()
+                    : request(host, 'PUT', '/library/parts/' + partId, selection).catch(error => {
+                        if (!/^http_(400|403|404|405|5\d\d)$/.test(code(error))) throw error;
+                        if (selection.subtitleStreamID !== undefined)
+                            parameters.subtitles = 'none';
+                    });
+                // What the server says it sends: the source's own track IDs, and what it draws.
+                const sentTracks = outputPart => {
+                    const output = records(outputPart.Stream);
+                    const kind = number => output.filter(s => Number(s.streamType) === number);
+                    const source = (type, raw) => raw && itemKey(raw.id) !== undefined
+                        ? sourceTracks.find(track => track.value.type === type && itemKey(track.raw.id) === itemKey(raw.id)) : undefined;
+                    const audio = kind(2), subtitles = kind(3);
+                    const burned = subtitles.filter(s => s.decision === 'burn' || isTrue(s.burn));
+                    const sound = audio.length === 1 ? source('Audio', audio[0]) : undefined;
+                    const drawn = burned.length === 1 ? source('Subtitle', burned[0]) : undefined;
+                    return { audio: sound && sound.value.index >= 0 ? sound.value.index : undefined,
+                        subtitle: drawn && drawn.value.index >= 0 ? drawn.value.index
+                            : !subtitles.length && parameters.subtitles !== 'burn' ? -1 : undefined };
+                };
                 // Ask the server before returning a URL: disabled transcoding,
                 // insufficient permissions and rejected quality must surface here.
-                return request(host, 'GET', endpoint + 'decision', parameters).then(decision => {
+                return selecting.then(() => request(host, 'GET', endpoint + 'decision', parameters)).then(decision => {
                     const box = container(decision);
                     if (['generalDecisionCode', 'mdeDecisionCode', 'transcodeDecisionCode']
                         .some(key => Number(box[key]) >= 2000))
@@ -1090,7 +1142,7 @@ export function createSource(configuration, sourceHost) {
                     if (args.restrictVideoCodecs && outputVideo && (args.videoCodecs || [])
                         .map(c => String(c).trim().toLowerCase()).indexOf(String(outputVideo.codec || '').toLowerCase()) < 0)
                         throw new Error('unsupported_transcode_codec');
-                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate);
+                    return resolved(outputPart, copied ? 'DirectStream' : 'Transcode', output.bitrate, sentTracks(outputPart));
                 });
             });
         },

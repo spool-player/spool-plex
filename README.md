@@ -204,7 +204,16 @@ Video negotiation calls Plex's universal decision endpoint before returning an H
 decisions and reported output exceeding the chosen ceilings fail instead of silently playing the
 original. H.264 through Plex's Chrome profile is the portable video-transcode target; if the device
 explicitly disallows H.264 and a transcode is required, playback reports an unsupported-codec error.
-The returned stream metadata describes the negotiated output. Music uses its original file when
+
+For converted video the player lists the original audio tracks and subtitles. It loads subtitle
+files separately. To switch audio or burn an embedded subtitle, Spool selects the track on the
+part with `PUT /library/parts/{id}` and `audioStreamID` or `subtitleStreamID`. This can change
+the user's saved track preference on Plex. Spool asks the transcoder for `subtitles=burn` or
+`subtitles=none` and matches the decision's output IDs back to the original tracks. When the
+original can play directly, a choice that would change a saved preference plays it directly
+without a server write.
+
+Music uses its original file when
 possible and Plex's music HLS endpoint when bitrate reduction or force-transcode is requested.
 Transcoding requires server permission and any applicable Plex entitlement.
 

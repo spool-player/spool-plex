@@ -259,6 +259,112 @@ function playbackFollowupContracts() {
         });
 }
 
+// The transcoder sends one audio track and draws embedded subtitles into the
+// picture: the ones selected on the part, as Plex's own clients leave them.
+function chosenTracks() {
+    step = 'chosen tracks';
+    const part = { id: 2, key: '/library/parts/2/file.mkv', Stream: [
+        { id: 20, streamType: 1, index: 0, codec: 'hevc', height: 2160 },
+        { id: 21, streamType: 2, index: 1, codec: 'eac3', languageCode: 'eng', selected: true, default: true },
+        { id: 22, streamType: 2, index: 2, codec: 'ac3', languageCode: 'fre' },
+        { id: 23, streamType: 3, index: 3, codec: 'pgs', languageCode: 'eng' },
+        { id: 24, streamType: 3, key: '/library/streams/24', codec: 'srt', languageCode: 'fre' }] };
+    let putStatus = 200;
+    let videos = ['transcode']; // one for each decision, the last one for the rest
+    let chosen = { audio: 21 };
+    // The server takes a choice from the part, and says what it sends.
+    const converted = call => {
+        const video = videos.length > 1 ? videos.shift() : videos[0];
+        const burns = /[?&]subtitles=burn(&|$)/.test(call.url);
+        return respond({ MediaContainer: { Metadata: [{ Media: [{ bitrate: 4000, Part: [{ decision: 'transcode', Stream: [
+            { streamType: 1, index: 0, codec: 'h264', height: 720, decision: video },
+            { id: chosen.audio, streamType: 2, index: 1, codec: 'aac', decision: 'transcode' }]
+            .concat(burns ? [{ id: chosen.subtitle, streamType: 3, decision: 'burn' }] : []) }] }] }] } });
+    };
+    const fixture = server({
+        ['GET ' + local + '/library/metadata/film']: { MediaContainer: { Metadata: [{ ratingKey: 'film', type: 'movie',
+            duration: 100000, Media: [{ id: 1, bitrate: 40000, height: 2160, Part: [part] }] }] } },
+        ['PUT ' + local + '/library/parts/2']: call => {
+            const id = name => Number((new RegExp('[?&]' + name + '=(\\d+)').exec(call.url) || [])[1]) || undefined;
+            if (putStatus === 200)
+                chosen = { audio: id('audioStreamID') || chosen.audio, subtitle: id('subtitleStreamID') };
+            return respond({}, putStatus);
+        },
+        ['GET ' + local + '/video/:/transcode/universal/decision']: converted
+    });
+    const source = createSource({ server: local, token: 'token', serverId: 'machine' }, { device: device });
+    const resolve = choice => {
+        fixture.calls.length = 0;
+        chosen = { audio: 21 };
+        return source.resolve(Object.assign({ itemId: 'film', positionTicks: '0', maxBitrate: 4000000 }, choice), fixture.host);
+    };
+    const puts = () => fixture.calls.filter(call => call.method === 'PUT');
+    const asked = name => {
+        const decision = fixture.calls.find(call => call.path.endsWith('/decision'));
+        const match = new RegExp('[?&]' + name + '=([^&]*)').exec(decision.url);
+        return match ? match[1] : undefined;
+    };
+    return resolve({}).then(result => {
+        check(!puts().length && asked('subtitles') === undefined, 'without a choice the server keeps its own');
+        check(result.playMethod === 'Transcode' && result.streams.map(track => track.index).join() === '0,1,2,3,10000'
+            && result.streams[0].codec === 'h264' && result.streams[2].language === 'fre',
+            'a converted stream lists every track of the file, and the picture as converted');
+        check(result.audioStreamIndex === 1 && result.subtitleStreamIndex === -1, 'and says which of them it has');
+        check(result.streams[4].url === local + '/library/streams/24', 'the original sidecar keeps a usable address');
+        return resolve({ audioStreamIndex: 2, subtitleStreamIndex: 3 });
+    }).then(result => {
+        check(puts().length === 1 && /[?&]audioStreamID=22(&|$)/.test(puts()[0].url)
+            && /[?&]subtitleStreamID=23(&|$)/.test(puts()[0].url)
+            && fixture.calls.indexOf(puts()[0]) < fixture.calls.findIndex(call => call.path.endsWith('/decision')),
+            'the chosen tracks are selected on the part before the server decides');
+        check(result.audioStreamIndex === 2 && result.subtitleStreamIndex === 3, 'and confirmed by what it decides');
+        check(asked('subtitles') === 'burn' && result.url.indexOf('subtitles=burn') > 0, 'an embedded subtitle is drawn into the picture');
+        return resolve({ audioStreamIndex: 1, subtitleStreamIndex: -1 });
+    }).then(result => {
+        check(!puts().length && asked('subtitles') === 'none' && result.url.indexOf('subtitles=none') > 0,
+            'the track already selected and subtitles Off change nothing on the server');
+        return resolve({ subtitleStreamIndex: 10000 });
+    }).then(() => {
+        check(!puts().length && asked('subtitles') === 'none', 'a subtitle file plays beside the stream, not in it');
+        return resolve({ audioStreamIndex: 7 });
+    }).then(() => {
+        check(!puts().length, 'a track the file does not have is not asked for');
+        return resolve({ audioStreamIndex: 2, maxBitrate: 1000000000 });
+    }).then(result => {
+        check(result.playMethod === 'DirectPlay' && fixture.calls.length === 1, 'direct play selects nothing on the server');
+        check(result.audioStreamIndex === undefined, 'or claims a track');
+        // Copying the picture is preferred, but whether it is copied can change
+        // from one decision to the next, and then the original plays.
+        videos = ['copy', 'transcode'];
+        return resolve({ audioStreamIndex: 2, maxBitrate: 100000000, preferRemux: true });
+    }).then(result => {
+        check(result.playMethod === 'DirectPlay' && !puts().length,
+            'a track is never selected on the server while the original may still play');
+        videos = ['copy'];
+        return resolve({ subtitleStreamIndex: 3, maxBitrate: 100000000, preferRemux: true });
+    }).then(result => {
+        check(result.playMethod === 'DirectPlay' && !puts().length, 'nor for a subtitle the player draws itself');
+        return resolve({ audioStreamIndex: 1, subtitleStreamIndex: -1, maxBitrate: 100000000, preferRemux: true });
+    }).then(result => {
+        check(result.playMethod === 'DirectStream' && !puts().length && result.audioStreamIndex === 1,
+            'the track the server has selected already is still remuxed');
+        videos = ['transcode'];
+        delete part.Stream[3].id;
+        return resolve({ subtitleStreamIndex: 3 });
+    }).then(result => {
+        check(!puts().length && asked('subtitles') === 'none', 'never burn a different subtitle when its ID is missing');
+        part.Stream[3].id = 23;
+        putStatus = 401;
+        return fails(() => resolve({ audioStreamIndex: 2 }), 'http_401');
+    }).then(() => {
+        putStatus = 500;
+        return resolve({ audioStreamIndex: 2, subtitleStreamIndex: 3 });
+    }).then(result => {
+        check(result.playMethod === 'Transcode' && result.audioStreamIndex === 1 && result.subtitleStreamIndex === -1
+            && result.url.indexOf('subtitles=none') > 0, 'a choice the server does not store never stops the film');
+    });
+}
+
 // Which saved address a validated account settles on, when `slow` takes a
 // third of a second to answer and the others answer at once.
 function settles(server, list, slow) {
@@ -592,7 +698,7 @@ export function run() {
             { state: 'stopped', ratingKey: '10' }, { state: 'playing', ratingKey: '11' }] } }, emit, () => later++);
         check(later === 1, 'finished scans become one later change');
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
-    }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
+    }).then(previewContracts).then(chosenTracks).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
         .then(multiEpisode).then(reliability).then(watchState).then(abandonedStop);
 }
