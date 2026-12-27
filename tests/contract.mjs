@@ -540,6 +540,8 @@ function abandonedStop() {
             timeout.then(() => { throw new Error('stop still waits on the cancelled operation'); })]).then(() => {
             check(pms.calls.filter(call => call.path === '/:/timeline').length === 1, 'acknowledged timeline stays stopped');
             check(pms.calls.filter(call => call.path.endsWith('/universal/stop')).length === 1, 'retry cleans up the conversion');
+            check(pms.calls.filter(call => call.path === '/:/timeline' || call.path.endsWith('/universal/stop'))
+                .every(call => call.options.retry === false), 'shared stop requests forbid transport replay');
         });
     });
 }

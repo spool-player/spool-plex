@@ -347,16 +347,18 @@ export function createSource(configuration, sourceHost) {
         function checkCurrent() {
             if (stopped || credential !== token) throw new Error('cancelled');
         }
+        // Some PMS writes use GET. Neither the transport nor address failover
+        // may repeat a timeline, watched event or conversion request.
+        const retry = method === 'GET' && !path.startsWith('/:/') && path !== '/security/token'
+            && !/\/(decision|stop|ping)$/.test(path);
         const send = base => http(host, base + path + (suffix ? '?' + suffix : ''),
-            { method: method, headers: headers(device, credential) }).then(result => {
+            { method: method, headers: headers(device, credential), retry: retry }).then(result => {
             checkCurrent();
             return json(result);
         });
         return send(original).catch(error => {
             checkCurrent();
-            // Some PMS mutations use GET. Repeating them can double-count
-            // watched events or change a timeline after its state has moved on.
-            if (method !== 'GET' || path.startsWith('/:/') || path === '/security/token' || /\/(decision|stop|ping)$/.test(path)
+            if (!retry
                 || !['network_error', 'http_502', 'http_503', 'http_504', 'origin_denied'].includes(code(error))
                 || known.length === 0 || !serverId)
                 throw error;
