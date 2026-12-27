@@ -172,6 +172,8 @@ function relatedContracts() {
             const more = call.url.includes('X-Plex-Container-Start=2');
             return respond({ MediaContainer: { totalSize: 3, Metadata: more ? [feature] : [online, trailer] } });
         },
+        ['GET ' + local + '/library/sections/1/all']: { MediaContainer: {
+            totalSize: 3, Metadata: [{ ratingKey: '14', type: 'movie' }] } },
         [route + '14/extras']: call => {
             const more = call.url.includes('X-Plex-Container-Start=1');
             return respond({ MediaContainer: { totalSize: 3, Metadata: more ? [null, trailer] : [feature] } });
@@ -186,7 +188,10 @@ function relatedContracts() {
     const source = createSource({ server: local, token: 'preview-token', serverId: 'machine' }, { device: device });
     const related = (itemId, kind, cursor) => source.relatedMedia({ itemId, kind, cursor, limit: 2 }, fixture.host);
     const empty = page => check(!page.items.length && page.exhausted && page.cursor === null, 'empty related page');
-    return related('14', 'trailers').then(page => {
+    return source.browse({ parentId: 'section:1', limit: 2 }, fixture.host).then(page => {
+        check(page.seekable === false && page.cursor === '1', 'a short section page requires sequential continuation');
+        return related(page.items[0].id, 'trailers');
+    }).then(page => {
         check(!page.items.length && !page.seekable && !page.exhausted && page.cursor === '1',
             'a short page of unrelated extras keeps the raw cursor');
         return related('14', 'trailers', page.cursor);
