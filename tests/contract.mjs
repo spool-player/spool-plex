@@ -153,6 +153,76 @@ function capabilityAvailability() {
             'unsupported calls cannot inspect libraries or start native probes'));
 }
 
+function relatedContracts() {
+    step = 'Plex trailers and extras';
+    const media = { id: 1, container: 'mp4', bitrate: 8000,
+        Part: [{ id: 2, key: '/library/parts/2/file.mp4', Stream: [{ streamType: 1, codec: 'h264', height: 720 }] }] };
+    const trailer = { ratingKey: '31', type: 'clip', subtype: 'trailer', extraType: '1', Media: [media] };
+    const feature = { ratingKey: '32', type: 'clip', subtype: 'behindTheScenes', extraType: 3, Media: [media] };
+    const online = { ratingKey: '33', type: 'extra', extraType: 1, Media: [{ id: 3, Part: [{ key: 'online' }] }] };
+    const sparse = { ratingKey: '34', type: 'clip', subtype: 'trailer' };
+    const service = Object.assign({}, media, { Part: [{ key: '/services/iva/assets/123/video.mp4?quality=hd' }] });
+    const full = Object.assign({}, sparse, { Media: [service] });
+    const alternate = { ratingKey: '35', type: 'extra', extraType: 1, Media: [service] };
+    const route = 'GET ' + local + '/library/metadata/';
+    const fixture = server({
+        [route + '10/extras']: call => {
+            check(call.url.includes('X-Plex-Container-Size=2'), 'requested page size');
+            const more = call.url.includes('X-Plex-Container-Start=2');
+            return respond({ MediaContainer: { totalSize: 3, Metadata: more ? [feature] : [online, trailer] } });
+        },
+        [route + '14/extras']: call => {
+            const more = call.url.includes('X-Plex-Container-Start=1');
+            return respond({ MediaContainer: { totalSize: 3, Metadata: more ? [null, trailer] : [feature] } });
+        },
+        [route + '13/extras']: { MediaContainer: { Metadata: [sparse, alternate], totalSize: 2 } },
+        [route + '34']: { MediaContainer: { Metadata: [full] } },
+        [route + '36']: { MediaContainer: { Metadata: [{ ratingKey: '36', type: 'clip' }] } },
+        [route + '11/extras']: { MediaContainer: { Metadata: [] } },
+        [route + '32']: { MediaContainer: { Metadata: [feature] } },
+        [route + '31']: { MediaContainer: { Metadata: [] } }
+    });
+    const source = createSource({ server: local, token: 'preview-token', serverId: 'machine' }, { device: device });
+    const related = (itemId, kind, cursor) => source.relatedMedia({ itemId, kind, cursor, limit: 2 }, fixture.host);
+    const empty = page => check(!page.items.length && page.exhausted && page.cursor === null, 'empty related page');
+    return related('14', 'trailers').then(page => {
+        check(!page.items.length && !page.seekable && !page.exhausted && page.cursor === '1',
+            'a short page of unrelated extras keeps the raw cursor');
+        return related('14', 'trailers', page.cursor);
+    }).then(page => {
+        check(page.items.length === 1 && page.items[0].id === '31' && page.exhausted && !page.seekable,
+            'a malformed extra counts towards the final offset, never towards a seekable total');
+        return related('10', 'trailers');
+    }).then(page => {
+        check(page.items.length === 1 && page.items[0].id === '31' && page.items[0].type === 'Trailer',
+            'only a playable trailer');
+        return related('10', 'extras');
+    }).then(page => {
+        check(!page.items.length && !page.exhausted && page.cursor === '2' && page.total == null,
+            'mixed paging advances past filtered rows without claiming a filtered total');
+        return related('10', 'extras', page.cursor);
+    }).then(page => {
+        check(page.items.length === 1 && page.items[0].type === 'Video' && page.exhausted, 'featurette on last page');
+        return source.details({ itemId: page.items[0].id }, fixture.host);
+    }).then(result => {
+        check(result.item.type === 'Video', 'extra details stay playable');
+        return source.resolve({ itemId: result.item.id, positionTicks: '0' }, fixture.host);
+    }).then(result => check(result.playMethod === 'DirectPlay', 'extra resolves directly'))
+        .then(() => related('13', 'trailers')).then(page => {
+            check(page.items.map(entry => entry.id).join() === '34,35', 'sparse clip and service extra');
+            return source.details({ itemId: '34' }, fixture.host);
+        }).then(result => {
+            check(result.item.type === 'Trailer', 'subtype alone identifies a trailer');
+            return source.resolve({ itemId: result.item.id, positionTicks: '0' }, fixture.host);
+        }).then(result => check(result.playMethod === 'DirectPlay' && result.url === local + service.Part[0].key,
+            'resolve uses the advertised IVA resource'))
+        .then(() => source.details({ itemId: '36' }, fixture.host))
+        .then(result => check(result.item.type === 'Video', 'ordinary clip stays video'))
+        .then(() => related('11', 'extras')).then(empty)
+        .then(() => related('12', 'trailers')).then(empty)
+        .then(() => fails(() => source.resolve({ itemId: '31', positionTicks: '0' }, fixture.host), 'playback_unavailable'));
+}
+
 function previewContracts() {
     step = 'Plex advertised index boundaries';
     let indexes;
@@ -699,6 +769,6 @@ export function run() {
         check(later === 1, 'finished scans become one later change');
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(chosenTracks).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
-        .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
+        .then(capabilityAvailability).then(catalogue).then(relatedContracts).then(playQueue).then(remoteContracts).then(home).then(hardening)
         .then(multiEpisode).then(reliability).then(watchState).then(abandonedStop);
 }

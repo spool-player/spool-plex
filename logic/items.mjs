@@ -3,7 +3,7 @@
 
 const types = {
     movie: 'Movie', show: 'Series', season: 'Season', episode: 'Episode', artist: 'MusicArtist', album: 'MusicAlbum',
-    track: 'Audio', collection: 'BoxSet', playlist: 'Playlist', clip: 'Video', photo: 'Photo', photoalbum: 'PhotoAlbum'
+    track: 'Audio', collection: 'BoxSet', playlist: 'Playlist', clip: 'Video', extra: 'Video', photo: 'Photo', photoalbum: 'PhotoAlbum'
 };
 
 export const collectionTypes = { movie: 'movies', show: 'tvshows', artist: 'music', photo: 'photos' };
@@ -65,7 +65,9 @@ export function resourcePath(value, route) {
 }
 
 export const partPath = value => resourcePath(value, /^\/library\/parts\/[^/]/);
-export const partAvailable = part => isRecord(part) && partPath(part.key) && !plexFalse(part.exists) && !plexFalse(part.accessible);
+export const ivaPath = value => resourcePath(value, /^\/services\/iva\/assets\/\d+\/video\.mp4$/);
+export const partAvailable = (part, allowIva = false) => isRecord(part) && !plexFalse(part.exists)
+    && !plexFalse(part.accessible) && Boolean(partPath(part.key) || (allowIva && ivaPath(part.key)));
 
 const guids = { imdb: 'Imdb', tmdb: 'Tmdb', tvdb: 'Tvdb' };
 function externalIds(raw) {
@@ -205,7 +207,10 @@ export function item(raw) {
     const id = raw && key(raw.ratingKey);
     if (!id)
         throw new Error('missing_id');
-    const type = typeof raw.type === 'string' && Object.prototype.hasOwnProperty.call(types, raw.type) ? types[raw.type] : 'Folder';
+    const trailer = (raw.type === 'clip' || raw.type === 'extra')
+        && (raw.extraType == null ? raw.subtype === 'trailer' : raw.extraType === 1 || raw.extraType === '1');
+    const type = trailer ? 'Trailer'
+        : typeof raw.type === 'string' && Object.prototype.hasOwnProperty.call(types, raw.type) ? types[raw.type] : 'Folder';
     const episode = raw.type === 'episode';
     const season = raw.type === 'season';
     const track = raw.type === 'track';
