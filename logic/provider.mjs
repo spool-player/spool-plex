@@ -1165,7 +1165,9 @@ export function createSource(configuration, sourceHost) {
             const managesQueue = reportingSession === undefined || reportingSession === args.playSessionId;
             if (args.event !== 'stop' && managesQueue)
                 queueReporter.update(args.queue, args.queueIndex);
+            // Concurrent reports share cleanup. Neither operation owns its requests.
             if (args.event === 'stop' && playback.stopping) return playback.stopping;
+            if (args.event === 'stop' && sourceHost.http) host = sourceHost;
             const timelineReply = result => {
                 if (args.event === 'stop') return {};
                 const code = Number(container(result).terminationCode);

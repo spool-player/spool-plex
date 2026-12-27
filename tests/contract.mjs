@@ -328,6 +328,22 @@ function containerWatchedContracts() {
     }
 }
 
+function abandonedStop() {
+    const { pms, source } = account();
+    return source.resolve({ itemId: '10', variantId: '100', positionTicks: '600000000', maxBitrate: 20000000,
+        maxHeight: 1080, videoCodecs: ['h264'], restrictVideoCodecs: true }, pms.host).then(play => {
+        const cancelled = Object.assign({}, pms.host, { http: () => new Promise(() => {}) });
+        const stop = host => source.report({ event: 'stop', itemId: '10', playSessionId: play.playSessionId,
+            playMethod: play.playMethod, positionTicks: '600000000' }, host);
+        const timeout = Array.from({ length: 100 }).reduce(p => p.then(() => {}), Promise.resolve());
+        return Promise.race([Promise.all([stop(cancelled), stop(pms.host)]),
+            timeout.then(() => { throw new Error('stop still waits on the cancelled operation'); })]).then(() => {
+            check(pms.calls.filter(call => call.path === '/:/timeline').length === 1, 'acknowledged timeline stays stopped');
+            check(pms.calls.filter(call => call.path.endsWith('/universal/stop')).length === 1, 'retry cleans up the conversion');
+        });
+    });
+}
+
 export function run() {
     step = 'connections';
     const ordered = connections([
@@ -578,5 +594,5 @@ export function run() {
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(playQueue).then(remoteContracts).then(home).then(hardening)
-        .then(multiEpisode).then(reliability).then(watchState);
+        .then(multiEpisode).then(reliability).then(watchState).then(abandonedStop);
 }
