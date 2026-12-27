@@ -425,12 +425,12 @@ export function createSource(configuration, sourceHost) {
             });
         } });
 
-    function list(host, path, args, parameters) {
+    function list(host, path, args, parameters, positional = false) {
         const first = start(args);
         const limit = Math.min(Math.max(args.limit || 72, 1), 100);
         return request(host, 'GET', path, Object.assign({ includeGuids: 1 }, parameters || {},
             { 'X-Plex-Container-Start': first, 'X-Plex-Container-Size': limit }))
-            .then(result => page(result, first, limit));
+            .then(result => page(result, first, limit, positional));
     }
 
     function all(host, path, parameters) {
@@ -776,8 +776,7 @@ export function createSource(configuration, sourceHost) {
             // One section is positional: Spool may fetch only the rows on screen.
             if (key)
                 return sectionParameters(key, args)
-                    .then(parameters => list(host, '/library/sections/' + key + '/all', args, parameters))
-                    .then(p => Object.assign(p, { seekable: p.total !== null }));
+                    .then(parameters => list(host, '/library/sections/' + key + '/all', args, parameters, true));
             // Continue across section boundaries instead of dropping every item
             // after the first page of each library.
             const match = /^(\d+):(\d+)$/.exec(String(args.cursor || '0:0'));

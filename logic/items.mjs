@@ -271,9 +271,13 @@ export function pageWindow(result, first, limit) {
         cursor: exhausted ? null : String(end) };
 }
 
-export function page(result, first, limit) {
+export function page(result, first, limit, positional = false) {
     const window = pageWindow(result, first, limit);
-    return { items: window.rows.map(item), total: window.total, exhausted: window.exhausted, cursor: window.cursor };
+    const mapped = { items: window.rows.map(item), total: window.total, exhausted: window.exhausted, cursor: window.cursor };
+    if (positional)
+        mapped.seekable = mapped.total !== null && mapped.items.length === itemRows(result).length
+            && mapped.items.length === Math.min(limit, Math.max(0, mapped.total - first));
+    return mapped;
 }
 
 // Plex marks intros and credits on the item it describes.

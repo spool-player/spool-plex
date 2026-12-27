@@ -260,11 +260,11 @@ function partialCatalogue() {
     const source = f.source();
     const browse = extra => source.browse(Object.assign({ parentId: 'section:1', limit: 3 }, extra), f.host);
     return browse({}).then(page => {
-        check(page.cursor === '3' && page.total === 9 && page.seekable && page.items.length === 1,
+        check(page.cursor === '3' && page.total === 9 && !page.seekable && page.items.length === 1,
             'positional cursor advances by raw rows, with an exact decimal-string total');
         return browse({ cursor: page.cursor });
     }).then(page => {
-        check(page.items[0].id === '2' && page.cursor === '4', 'short nonempty page honours the known total');
+        check(page.items[0].id === '2' && page.cursor === '4' && !page.seekable, 'short nonterminal page needs continuation');
         return browse({ cursor: page.cursor });
     }).then(page => {
         check(page.exhausted && page.cursor === null && page.items.length === 0 && !page.seekable,
