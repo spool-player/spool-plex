@@ -434,11 +434,16 @@ export function createSource(configuration, sourceHost) {
     const downloads = createDownloads({ request: request, policy: accountPolicy, metadata: id => metadata(id),
         browserPart: (host, key, address) => {
             const url = partUrl(key, address);
-            return request(host, 'GET', '/security/token', { type: 'delegation', scope: 'all' }, address).then(answer => {
+            return request(host, 'GET', '/security/token', { type: 'delegation', scope: 'all' }, address).catch(error => {
+                // No ticket for this user is not an expired sign-in: a bare 401 would sign the account out.
+                if (/^http_(400|401|403|404|405|501)$/.test(code(error))) throw new Error('download_unavailable');
+                throw error;
+            }).then(answer => {
                 const ticket = container(answer).token;
                 if (!ticket || typeof ticket !== 'string' || [token, activeAccountToken, configuration.linkedAccountToken].includes(ticket))
                     throw new Error('download_unavailable');
-                return { url: url + '&' + query({ 'X-Plex-Token': ticket }), signedIn: false };
+                // The ticket opens everything this user may see, for up to 48 hours or until the server restarts.
+                return { url: url + '&' + query({ 'X-Plex-Token': ticket }), signedIn: true };
             });
         },
         partUrl: partUrl, query: query, directServer: directServer, headers: () => headers(device, token),

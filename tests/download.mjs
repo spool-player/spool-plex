@@ -6,6 +6,7 @@ function fails(action, expected) { return Promise.resolve().then(action).then(()
     error => check(error.message === expected, 'expected ' + expected + ', received ' + error.message)); }
 export function run() {
     let ticket = 'temporary';
+    let ticketStatus = 200;
     let permission = true;
     let decisionCode = 1001;
     let outputBitrate = 4000;
@@ -19,7 +20,10 @@ export function run() {
         calls.push({ url: url, options: options });
         const path = url.slice(origin.length).split('?')[0];
         let box = {};
-        if (path === '/security/token') box.token = ticket;
+        if (path === '/security/token') {
+            if (ticketStatus !== 200) return Promise.resolve({ status: ticketStatus, body: '' });
+            box.token = ticket;
+        }
         else if (path === '/') box.allowDownload = permission;
         else if (path === '/library/metadata/1') box.Metadata = [null, { ratingKey: 'unrelated' }, raw];
         else if (path.endsWith('/decision')) box = { generalDecisionCode: decisionCode, Metadata: [{ Media: [{ bitrate: outputBitrate,
@@ -42,7 +46,7 @@ export function run() {
             && result.headers['X-Plex-Token'] === 'secret', 'original is exact authenticated selected part');
         return api.browserDownload({ itemId: '1', variantId: '10', partId: '2' }, host);
     }).then(link => {
-        check(!link.signedIn && link.url.endsWith('?download=1&X-Plex-Token=temporary'), 'delegated browser link');
+        check(link.signedIn && link.url.endsWith('?download=1&X-Plex-Token=temporary'), 'delegated browser link');
         return fails(() => api.download(Object.assign({}, args, { partId: '99' }), host), 'selected_part_unavailable');
     }).then(() => api.download(args, host)).then(result => {
         cleanup = result.cleanup;
@@ -77,6 +81,9 @@ export function run() {
             'the progressive plan uses raw ordinals and emits credential-free diagnostics');
     }).then(() => {
         ticket = 'secret';
+        return fails(() => api.browserDownload(args, host), 'download_unavailable');
+    }).then(() => {
+        ticketStatus = 401;
         return fails(() => api.browserDownload(args, host), 'download_unavailable');
     }).then(() => {
         permission = false;
