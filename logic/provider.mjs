@@ -191,7 +191,7 @@ export function createSource(configuration, sourceHost) {
     const pings = new Map();
     let reportingSession;
     let disconnect = null;
-    const declared = ["search", "searchItemTypes", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
+    const declared = ["search", "searchItemTypes", "browserDownload", "userState", "reporting", "segments", "streamQuality", "trickplay", "downloads", "downloadTranscode", "speedTest", "suggestions", "itemActions", "collectionEditing", "playbackQueueReporting", "remoteTargets", "httpMetadata", "originGrants", "accountActivation"];
     const negotiated = {};
     for (const id of declared) {
         if (sourceHost.capabilities && sourceHost.capabilities[id] === true)
@@ -432,6 +432,15 @@ export function createSource(configuration, sourceHost) {
     }
     const metadata = id => '/library/metadata/' + segment(id);
     const downloads = createDownloads({ request: request, policy: accountPolicy, metadata: id => metadata(id),
+        browserPart: (host, key, address) => {
+            const url = partUrl(key, address);
+            return request(host, 'GET', '/security/token', { type: 'delegation', scope: 'all' }, address).then(answer => {
+                const ticket = container(answer).token;
+                if (!ticket || typeof ticket !== 'string' || [token, activeAccountToken, configuration.linkedAccountToken].includes(ticket))
+                    throw new Error('download_unavailable');
+                return { url: url + '&' + query({ 'X-Plex-Token': ticket }), signedIn: false };
+            });
+        },
         partUrl: partUrl, query: query, directServer: directServer, headers: () => headers(device, token),
         deviceId: String(device.id || 'spool'), local: isLocal });
 
@@ -1080,6 +1089,7 @@ export function createSource(configuration, sourceHost) {
                     officialRatings: ratings, supported: supported }));
         },
 
+        browserDownload: (args, host) => downloads.download(Object.assign({}, args, { mode: 'original' }), host, true),
         download: (args, host) => downloads.download(args, host),
         downloadRelease: (args, host) => downloads.downloadRelease(args, host),
         resolve: (args, host) => {

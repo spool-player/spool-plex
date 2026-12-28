@@ -6,7 +6,7 @@ const endpoint = '/video/:/transcode/universal/';
 
 // Downloads never enter the playback session map or update a watched timeline.
 export function createDownloads(options) {
-    function download(args, host) {
+    function download(args, host, browser) {
         if (args.mode !== 'original' && args.mode !== 'transcoded') throw new Error('invalid_download_mode');
         return Promise.all([options.policy(host), options.request(host, 'GET', options.metadata(args.itemId))])
             // These reads may themselves have moved to another address. From
@@ -48,6 +48,7 @@ export function createDownloads(options) {
                     throw new Error('selected_part_unavailable');
                 if (host.isLogEnabled('debug')) host.log('debug', 'Plex download selected',
                     { mode: args.mode, mediaIndex: mediaIndex, partIndex: partIndex, multipart: parts.length > 1 });
+                if (browser) return options.browserPart(host, part.key, address);
                 if (args.mode === 'original') {
                     const size = Number(part.size);
                     return { url: options.partUrl(part.key, address), container: selected.container || part.container || '',

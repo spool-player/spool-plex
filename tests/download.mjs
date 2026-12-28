@@ -5,6 +5,7 @@ function check(value, message) { if (!value) throw new Error('download contract:
 function fails(action, expected) { return Promise.resolve().then(action).then(() => { throw new Error('expected ' + expected); },
     error => check(error.message === expected, 'expected ' + expected + ', received ' + error.message)); }
 export function run() {
+    let ticket = 'temporary';
     let permission = true;
     let decisionCode = 1001;
     let outputBitrate = 4000;
@@ -18,7 +19,8 @@ export function run() {
         calls.push({ url: url, options: options });
         const path = url.slice(origin.length).split('?')[0];
         let box = {};
-        if (path === '/') box.allowDownload = permission;
+        if (path === '/security/token') box.token = ticket;
+        else if (path === '/') box.allowDownload = permission;
         else if (path === '/library/metadata/1') box.Metadata = [null, { ratingKey: 'unrelated' }, raw];
         else if (path.endsWith('/decision')) box = { generalDecisionCode: decisionCode, Metadata: [{ Media: [{ bitrate: outputBitrate,
             Part: [{ decision: 'transcode', Stream: [{ streamType: 1, decision: 'transcode', codec: 'h264', height: 720 }] }] }] }] };
@@ -38,6 +40,9 @@ export function run() {
     }).then(result => {
         check(result.url === origin + '/library/parts/2/file.mkv?download=1' && result.size === 1234
             && result.headers['X-Plex-Token'] === 'secret', 'original is exact authenticated selected part');
+        return api.browserDownload({ itemId: '1', variantId: '10', partId: '2' }, host);
+    }).then(link => {
+        check(!link.signedIn && link.url.endsWith('?download=1&X-Plex-Token=temporary'), 'delegated browser link');
         return fails(() => api.download(Object.assign({}, args, { partId: '99' }), host), 'selected_part_unavailable');
     }).then(() => api.download(args, host)).then(result => {
         cleanup = result.cleanup;
@@ -71,7 +76,12 @@ export function run() {
             && !JSON.stringify(logs).includes('secret') && !JSON.stringify(logs).includes('X-Plex-Token'),
             'the progressive plan uses raw ordinals and emits credential-free diagnostics');
     }).then(() => {
+        ticket = 'secret';
+        return fails(() => api.browserDownload(args, host), 'download_unavailable');
+    }).then(() => {
         permission = false;
+        return fails(() => source().browserDownload(args, host), 'download_permission_denied');
+    }).then(() => {
         return fails(() => source().download(args, host), 'download_permission_denied');
     });
 }
