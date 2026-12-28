@@ -413,13 +413,15 @@ python3 sdk/spool-provider.py validate "dist/spool.plex-$VERSION.szo"
 ```
 
 Future packages use `.szo` (Spool Zstandard Object), with the same format-3 zstd USTAR
-bytes. The pinned SDK is unchanged; pass `--output` explicitly rather than using
-its historical default filename. Existing published package URLs remain unchanged.
+bytes. Existing published package URLs remain unchanged.
 
 To try a checkout in Spool without releasing it, configure Spool with
 `-DSPOOL_PROVIDER_OVERRIDES=spool.plex=/path/to/spool-plex`.
 
 ## Releasing
+
+Release **0.2.8** adds **Download in browser** on supported desktops. Spool asks before
+sharing a temporary ticket. If the server refuses the ticket, you stay signed in.
 
 **0.2.6 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
 files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
