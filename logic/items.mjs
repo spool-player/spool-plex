@@ -250,8 +250,12 @@ export function item(raw) {
     const credits = people(raw);
     if (credits.length > 0)
         result.people = credits;
-    if (Array.isArray(raw.Media))
-        result.variants = records(raw.Media).filter(media => key(media.id)).map(variant);
+    if (Array.isArray(raw.Media)) {
+        // The host preselects the first edition.
+        const editions = records(raw.Media).filter(media => key(media.id));
+        result.variants = editions.filter(media => records(media.Part).length === 1)
+            .concat(editions.filter(media => records(media.Part).length !== 1)).map(variant);
+    }
     return result;
 }
 
