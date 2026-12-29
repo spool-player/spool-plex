@@ -76,7 +76,7 @@ export function playbackPlan(media, context, local, isVideo = true, relay = fals
         outputCeiling: maxBitrate(context, local, relay ? relayLink : undefined),
         height: heightLimit, isVideo: isVideo, reasons: reasons,
         source: { bitrate: bitrate, width: width, height: height, sizeBytes: sizeBytes,
-            runtimeTicks: runtimeTicks(media.duration) || partRuntimeTicks },
+            runtimeTicks: asArray(media.Part).length > 1 ? partRuntimeTicks : runtimeTicks(media.duration) || partRuntimeTicks },
         // File duration belongs to this part, never the movie or edition timeline.
         delivery: { bitrate: bitrate, sizeBytes: sizeBytes, runtimeTicks: partRuntimeTicks },
         direct: !transcode && (!isVideo || !context.preferRemux || context.maxBitrate >= 1000000000),

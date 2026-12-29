@@ -152,7 +152,8 @@ function resolveMetadata() {
                     && result.delivery.runtimeTicks === deliveryRuntime, name);
             });
         }), Promise.resolve()).then(() => {
-        const multipart = Object.assign({}, media, { Part: [media.Part[0],
+        const multipart = Object.assign({}, media, { duration: 180000, Part: [
+            Object.assign({}, media.Part[0], { duration: 120000 }),
             { id: 5, key: '/library/parts/5/file.mkv', size: 4096, duration: 60000 }] });
         const single = Object.assign({}, media, { id: 4,
             Part: [Object.assign({}, media.Part[0], { size: 8192, duration: 120000 })] });
@@ -163,6 +164,7 @@ function resolveMetadata() {
                 'an unselected multipart edition cannot contaminate the selected file metadata');
             return [false, true].reduce((pending, forceTranscode) => pending.then(() =>
                 pms.source.resolve({ itemId: '1', variantId: '2', forceTranscode: forceTranscode }, pms.host).then(result => {
+                    check(result.source.runtimeTicks === '1200000000', 'part bytes use the part duration');
                     check(result.variantId === '2' && (forceTranscode ? parameter(result.url, 'partIndex') === '0'
                         : result.url.split('?')[0].endsWith(media.Part[0].key)), 'multipart playback starts with the first part');
                 })), Promise.resolve());
