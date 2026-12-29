@@ -340,8 +340,9 @@ server authorization; collection ownership from a fresh Plex resource listing is
 
 `playbackQueueReporting` prepares a private PMS play queue in a source-owned background job.
 Reports continue normally while preparation runs and include PMS queue/occurrence IDs only once a
-matching revision is verified. Duplicate occurrences remain distinct; membership/order revisions
-reuse the existing server queue. A mixed audio/video queue reports a nonfatal unavailable status
+matching revision is verified. Duplicate occurrences remain distinct. Small changes reuse the
+server queue. More than ten moves or deletions trigger a replacement, with up to 200 rows in
+one POST when the URL fits. The next timeline identifies the playing occurrence in the new queue. A mixed audio/video queue reports a nonfatal unavailable status
 instead of pretending one PMS queue can represent it. The implementation verifies append results
 and reconciles uncertain mutations before further changes; no saved playlist is used as a surrogate.
 PMS omits `playQueueTotalCount` and `Metadata` from an emptied queue; an explicit `size=0`
