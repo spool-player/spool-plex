@@ -156,14 +156,16 @@ function resolveMetadata() {
             { id: 5, key: '/library/parts/5/file.mkv', size: 4096, duration: 60000 }] });
         const single = Object.assign({}, media, { id: 4,
             Part: [Object.assign({}, media.Part[0], { size: 8192, duration: 120000 })] });
-        const pms = fixture(() => { throw new Error('multipart rejection precedes transcode decisions'); }, undefined,
+        const pms = fixture(() => decision(8000, 720, false), undefined,
             Object.assign({}, movie, { Media: [multipart, single] }));
         return pms.source.resolve({ itemId: '1', variantId: '4' }, pms.host).then(result => {
             check(result.variantId === '4' && result.delivery.sizeBytes === 8192 && result.delivery.runtimeTicks === '1200000000',
                 'an unselected multipart edition cannot contaminate the selected file metadata');
             return [false, true].reduce((pending, forceTranscode) => pending.then(() =>
-                fails(() => pms.source.resolve({ itemId: '1', variantId: '2', forceTranscode: forceTranscode }, pms.host),
-                    'multipart_playback_unsupported')), Promise.resolve());
+                pms.source.resolve({ itemId: '1', variantId: '2', forceTranscode: forceTranscode }, pms.host).then(result => {
+                    check(result.variantId === '2' && (forceTranscode ? parameter(result.url, 'partIndex') === '0'
+                        : result.url.split('?')[0].endsWith(media.Part[0].key)), 'multipart playback starts with the first part');
+                })), Promise.resolve());
         });
     }).then(() => [undefined, 0, -1, 0.0005, 'unknown'].reduce((pending, bitrate) => pending.then(() => {
         const pms = fixture(() => decision(bitrate, 720, false));

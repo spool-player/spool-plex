@@ -532,7 +532,7 @@ export function createSource(configuration, sourceHost) {
 
     function playableMedia(media, allowIva) {
         return isRecord(media) && itemKey(media.id) !== undefined
-            && asArray(media.Part).length === 1 && partAvailable(media.Part[0], allowIva);
+            && asArray(media.Part).length > 0 && partAvailable(media.Part[0], allowIva);
     }
 
     function all(host, path, parameters) {
@@ -1114,8 +1114,6 @@ export function createSource(configuration, sourceHost) {
                     throw new Error('selected_variant_unavailable');
                 const selected = media[index];
                 const parts = asArray(selected.Part);
-                if (parts.length > 1)
-                    throw new Error('multipart_playback_unsupported');
                 const part = parts[0];
                 if (!partAvailable(part, allowIva))
                     throw new Error('selected_variant_unplayable');
