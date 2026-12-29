@@ -44,7 +44,7 @@ function fixture(settings) {
         if (method === 'POST' && path === '/playQueues') {
             if (config.createError) throw new Error(config.createError);
             const ids = parseIds(parameters.uri);
-            check(ids.length <= 50, 'creation is bounded to 50 IDs');
+            check(encodeURIComponent(parameters.uri).length < 8192, 'creation fits in the request URL');
             rows = add(ids);
             if (config.reverseCreate) rows.reverse();
             return result();
@@ -131,6 +131,26 @@ function fixture(settings) {
             return done.promise;
         }
     };
+}
+
+function rebuild() {
+    const f = fixture();
+    const ids = Array.from({ length: 200 }, (_, i) => i + 1);
+    return f.update(snapshot('start', ids), 99).then(() => {
+        f.calls.length = 0;
+        return f.update(snapshot('shuffle', ids.slice().reverse()), 100);
+    }).then(state => {
+        const writes = f.calls.filter(call => call.method !== 'GET');
+        check(state === 'ready' && writes.length === 1 && writes[0].method === 'POST'
+            && f.reporter.timeline('100').playQueueItemID === f.rows()[100].playQueueItemID,
+            'one replacement keeps the playing occurrence after shuffle');
+        f.calls.length = 0;
+        return f.update(snapshot('jump', ids.map(id => id + 400)), 99);
+    }).then(state => {
+        check(state === 'ready' && f.calls.filter(call => call.method !== 'GET').length === 1
+            && f.reporter.timeline('500').playQueueItemID === f.rows()[99].playQueueItemID,
+            'a distant window does not delete hundreds of rows');
+    });
 }
 
 function deltas() {
@@ -294,5 +314,5 @@ function limitations() {
     });
 }
 export function run() {
-    return deltas().then(fallback).then(uncertain).then(cancellation).then(limitations);
+    return deltas().then(rebuild).then(fallback).then(uncertain).then(cancellation).then(limitations);
 }

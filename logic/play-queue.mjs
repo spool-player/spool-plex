@@ -98,9 +98,9 @@ export function createPlayQueueReporter(options) {
             return queue;
         });
     }
-    function chunk(rows, offset) {
+    function chunk(rows, offset, limit = 50) {
         const result = [];
-        for (let i = offset; i < rows.length && result.length < 50; ++i) {
+        for (let i = offset; i < rows.length && result.length < limit; ++i) {
             const candidate = result.concat([rows[i]]);
             // Reserve the path, flags and configured base URL, including double
             // encoding of the directory URI as an HTTP query value.
@@ -113,10 +113,10 @@ export function createPlayQueueReporter(options) {
             fail();
         return result;
     }
-    function create(epoch, snapshot) {
+    function create(epoch, snapshot, limit) {
         if (creationUncertain)
             fail();
-        const first = chunk(snapshot.items, 0);
+        const first = chunk(snapshot.items, 0, limit);
         creationUncertain = true;
         return request(epoch, 'POST', '/playQueues', { type: snapshot.mediaType, uri: directory(first),
             shuffle: 0, repeat: 0, continuous: 0, includeRelated: 0 }).then(result => {
@@ -266,6 +266,22 @@ export function createPlayQueueReporter(options) {
                 }
             });
             const obsolete = queue.rows.filter(row => !wanted.has(row.key)).reverse();
+            // After pruning and appending, each row that must pass an earlier
+            // row costs a move and a full read. Rebuild large changes instead.
+            const positions = new Map(snapshot.items.map((row, i) => [row.key, i]));
+            let furthest = -1;
+            let changes = obsolete.length;
+            for (const row of queue.rows) {
+                if (!wanted.has(row.key)) continue;
+                const position = positions.get(row.key);
+                if (position < furthest) ++changes;
+                else furthest = position;
+            }
+            snapshot.items.forEach((row, i) => {
+                if (!assigned.has(row.key) && i < furthest) ++changes;
+            });
+            if (snapshot.items.length && changes > 10)
+                return create(epoch, snapshot, 200).then(() => append(epoch, snapshot.items, queue.rows.length));
             function prune(offset) {
                 if (offset >= obsolete.length) return Promise.resolve();
                 return remove(epoch, obsolete[offset]).then(() => prune(offset + 1));
