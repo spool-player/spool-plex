@@ -62,6 +62,8 @@ export function run() {
         'an unrestricted local original need not transcode');
     check(page({ MediaContainer: { totalSize: 10, Metadata: [] } }, 0, 10).exhausted,
         'an empty stale Plex page cannot generate an infinite paging loop');
+    const peers = Array.from({ length: 12 }, (_, i) => ({ uri: 'https://peer' + i + '.example' }));
+    check(connections(peers).every((peer, i) => peer.uri === peers[i].uri), 'keep equally ranked connections in server order');
     check(connections([{ uri: origin + '/', local: true, address: '::1', port: 32400 },
         { uri: origin, local: true }]).map(c => c.uri).join('|') === origin + '|http://[::1]:32400',
         'IPv6 HTTP fallback is valid and normalized addresses are deduplicated');
@@ -168,7 +170,7 @@ function resolveMetadata() {
             check(item({ ratingKey: '1', Media: [multipart, single] }).variants[0].id === '4', 'offer the complete edition first');
             const split = fixture(() => decision(8000, 720, false), undefined,
                 Object.assign({}, movie, { Media: [multipart] }));
-            return fails(() => split.source.resolve({ itemId: '1', startTicks: '1500000000' }, split.host),
+            return fails(() => split.source.resolve({ itemId: '1', positionTicks: '1500000000' }, split.host),
                 'multipart_playback_unsupported').then(() => fails(() =>
                 pms.source.resolve({ itemId: '1', variantId: '2', forceTranscode: true }, pms.host),
                 'multipart_playback_unsupported'));

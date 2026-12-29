@@ -253,8 +253,8 @@ export function item(raw) {
     if (Array.isArray(raw.Media)) {
         // The host preselects the first edition.
         const editions = records(raw.Media).filter(media => key(media.id));
-        result.variants = editions.filter(media => records(media.Part).length === 1)
-            .concat(editions.filter(media => records(media.Part).length !== 1)).map(variant);
+        result.variants = editions.filter(media => asArray(media.Part).length === 1)
+            .concat(editions.filter(media => asArray(media.Part).length !== 1)).map(variant);
     }
     return result;
 }

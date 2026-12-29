@@ -268,8 +268,8 @@ export function createRemote(options) {
                 }
                 const previous = found.get(id);
                 if (!previous && found.size >= 128) return;
-                const origins = Array.from(new Set((previous ? previous.origins : []).concat(advertised).filter(Boolean)))
-                    .sort((a, b) => Number(b.indexOf('https:') === 0) - Number(a.indexOf('https:') === 0));
+                const all = Array.from(new Set((previous ? previous.origins : []).concat(advertised).filter(Boolean)));
+                const origins = all.filter(uri => uri.startsWith('https:')).concat(all.filter(uri => !uri.startsWith('https:')));
                 if (!origins.length) return;
                 const verified = verifiedCapabilities.get(id);
                 const caps = verified && verified.origin === origins[0] ? verified.capabilities

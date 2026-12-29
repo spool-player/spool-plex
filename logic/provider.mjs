@@ -104,8 +104,8 @@ function conversionReasons(limits, decision) {
 // also get an HTTP fallback when the plex.direct certificate fails.
 export function connections(list) {
     const sorted = records(list).filter(c => customAddress(c.uri))
-        .map(c => ({ uri: c.uri, local: isTrue(c.local) && !isTrue(c.relay), relay: isTrue(c.relay), address: c.address, port: c.port }))
-        .sort((a, b) => rank(a) - rank(b));
+        .map((c, i) => ({ i: i, uri: c.uri, local: isTrue(c.local) && !isTrue(c.relay), relay: isTrue(c.relay), address: c.address, port: c.port }))
+        .sort((a, b) => rank(a) - rank(b) || a.i - b.i);
     const result = [];
     const add = (uri, local, relay) => {
         const normalized = customAddress(uri);
