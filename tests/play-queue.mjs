@@ -153,6 +153,21 @@ function rebuild() {
     });
 }
 
+function lostReplacement() {
+    const config = {};
+    const f = fixture(config);
+    const ids = Array.from({ length: 14 }, (_, i) => i + 1);
+    return f.update(snapshot('initial', ids)).then(() => {
+        config.createError = 'timeout';
+        return f.update(snapshot('reverse', ids.slice().reverse()));
+    }).then(state => {
+        check(state === 'ready' && f.reporter.timeline('14').playQueueItemID === f.rows()[0].playQueueItemID,
+            'use the old queue after a lost replacement');
+        return f.update(snapshot('restore', ids));
+    }).then(state => check(state === 'ready' && f.calls.filter(c => c.method === 'POST').length === 2,
+        'further large edits use moves without repeating an uncertain POST'));
+}
+
 function deltas() {
     const f = fixture({ upNext: true });
     let first;
@@ -314,5 +329,5 @@ function limitations() {
     });
 }
 export function run() {
-    return deltas().then(rebuild).then(fallback).then(uncertain).then(cancellation).then(limitations);
+    return deltas().then(rebuild).then(lostReplacement).then(fallback).then(uncertain).then(cancellation).then(limitations);
 }

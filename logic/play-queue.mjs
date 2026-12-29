@@ -280,16 +280,26 @@ export function createPlayQueueReporter(options) {
             snapshot.items.forEach((row, i) => {
                 if (!assigned.has(row.key) && i < furthest) ++changes;
             });
-            if (snapshot.items.length && changes > 10)
-                return create(epoch, snapshot, 200).then(() => append(epoch, snapshot.items, queue.rows.length));
+            if (snapshot.items.length && changes > 10 && !creationUncertain) {
+                const previous = queue;
+                return create(epoch, snapshot, 200).then(() => append(epoch, snapshot.items, queue.rows.length), error => {
+                    check(epoch);
+                    // Only a failed POST leaves the old queue and its row IDs intact.
+                    if (queue !== previous) throw error;
+                    return edit();
+                });
+            }
             function prune(offset) {
                 if (offset >= obsolete.length) return Promise.resolve();
                 return remove(epoch, obsolete[offset]).then(() => prune(offset + 1));
             }
-            return prune(0).then(() => {
-                const existing = new Set(queue.rows.map(row => row.key));
-                return append(epoch, snapshot.items.filter(row => !existing.has(row.key)), 0);
-            });
+            function edit() {
+                return prune(0).then(() => {
+                    const existing = new Set(queue.rows.map(row => row.key));
+                    return append(epoch, snapshot.items.filter(row => !existing.has(row.key)), 0);
+                });
+            }
+            return edit();
         }).then(() => {
             function order(offset) {
                 check(epoch);
