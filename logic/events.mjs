@@ -53,11 +53,16 @@ export function connect(host, url, headers) {
             retry();
             return;
         }
+        const connection = socket;
+        let announced = false;
         socket.onopen = () => {
+            if (announced || stopped || socket !== connection)
+                return;
+            announced = true;
             const stale = opened || failures > 0;
             opened = true;
             failures = 0;
-            if (!stopped && stale)
+            if (stale)
                 host.emit('userStateStale', {});
         };
         socket.onmessage = text => {
@@ -67,6 +72,8 @@ export function connect(host, url, headers) {
             } catch (error) {}
         };
         socket.onclose = () => {
+            if (socket !== connection)
+                return;
             socket = null;
             if (!stopped)
                 retry();

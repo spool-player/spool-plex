@@ -237,6 +237,7 @@ function reconnectAndDatePlayed() {
     return Promise.resolve().then(() => {
         check(sockets.length === 2, 'socket reopens after drop');
         sockets[1].onopen();
+        sockets[1].onopen(); // A repeated callback is still the same connection.
         equal(events, [['userStateStale', {}]], 'reconnected socket emits userStateStale');
         // After an initial refusal, connecting also emits userStateStale.
         stop();
