@@ -37,6 +37,28 @@ function playlist() {
         check(page.items.map(row => row.id).join() === 'z,a' && page.exhausted, 'opens in its own order'));
 }
 
+// PMS names no bit rate for a FLAC file, only the file's size and length.
+function song(size, bitrate) {
+    const track = { ratingKey: '1', type: 'track', title: 'Zinc', duration: 240000, Media: [{ id: 2, duration: 240000,
+        bitrate: bitrate, audioCodec: 'flac', container: 'flac', Part: [{ id: 3, key: '/library/parts/3/1/file.flac',
+            duration: 240000, size: size, container: 'flac', Stream: [{ id: 4, streamType: 2, index: 0, codec: 'flac' }] }] }] };
+    const pms = plex({ '/library/metadata/1': { Metadata: [track] } });
+    return pms.source.resolve({ itemId: '1', itemType: 'Audio', positionTicks: '0', preferredMaxBitrate: 5000000 }, pms.host);
+}
+
+function unnamedBitrate() {
+    step = 'song without a bit rate';
+    return song(30000000).then(result => {
+        check(result.playMethod === 'DirectPlay', 'a file of 1 Mbps plays as it is');
+        check(result.source.bitrate === 1000000, 'its bit rate is that of the file');
+        return song(300000000);
+    }).then(result => {
+        check(result.playMethod === 'Transcode' && result.conversionReasons.join() === 'bitrateLimit',
+            'one of 10 Mbps is over the limit');
+        return song(undefined);
+    }).then(result => check(result.playMethod === 'Transcode', 'nothing known is still no proof that it fits'));
+}
+
 export function run() {
-    return playlist();
+    return playlist().then(unnamedBitrate);
 }
