@@ -424,8 +424,19 @@ To try a checkout in Spool without releasing it, configure Spool with
 
 ## Releasing
 
-Release **0.2.8** adds **Download in browser** on supported desktops. Spool asks before
-sharing a temporary ticket. If the server refuses the ticket, you stay signed in.
+Release **0.2.10** needs Spool 0.10.0 or later. It adds:
+
+- Trailers and extras on a title's page.
+- **Download in browser** on supported desktops. Spool asks before sharing a temporary
+  ticket. If the server refuses the ticket, you stay signed in.
+- Over Plex's relay Spool asks for a quality the relay can carry, and says that downloads
+  need a direct connection.
+- Songs above your quality limit play, and Spool says why something is converted.
+- A film split into several files starts with its first part.
+- A play counts once, also after a lost connection.
+- Search finds more, and sign-in tries every encrypted address before an unencrypted one.
+
+With Spool after 0.13.0, playlists open in the order they have on the server.
 
 **0.2.6 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
 files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
