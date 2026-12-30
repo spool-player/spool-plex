@@ -94,6 +94,10 @@ export function run() {
         ticketStatus = 401;
         return fails(() => api.browserDownload(args, host), 'download_unavailable');
     }).then(() => {
+        raw.allowDownload = '0';
+        return fails(() => api.download(args, host), 'download_unavailable');
+    }).then(() => {
+        delete raw.allowDownload;
         permission = false;
         return fails(() => source().browserDownload(args, host), 'download_permission_denied');
     }).then(() => {

@@ -15,8 +15,9 @@ export function createDownloads(options) {
             .then(([policy, result, address]) => {
                 const raw = records(container(result).Metadata).find(value => key(value.ratingKey) === args.itemId);
                 if (!raw || !['movie', 'episode', 'clip', 'track'].includes(raw.type)) throw new Error('download_unavailable');
-                if (denied(policy.allowDownload) || denied(policy.allowSync) || denied(raw.allowDownload))
-                    throw new Error('download_permission_denied');
+                // The host takes this one as said of everything the account asks for.
+                if (denied(policy.allowDownload) || denied(policy.allowSync)) throw new Error('download_permission_denied');
+                if (denied(raw.allowDownload)) throw new Error('download_unavailable');
                 const media = asArray(raw.Media);
                 const modeLabel = args.mode === 'original' ? 'Original file' : 'Converted file'
                     + (args.maxHeight ? ' · ' + args.maxHeight + 'p' : '')
