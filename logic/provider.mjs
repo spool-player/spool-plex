@@ -1132,13 +1132,17 @@ export function createSource(configuration, sourceHost) {
                     path: metadata(args.itemId), mediaIndex: index, partIndex: 0, protocol: 'hls',
                     hasMDE: 1, fastSeek: 1, directPlay: 0, directStream: plan.directStream,
                     directStreamAudio: plan.directStream, videoQuality: 100, maxVideoBitrate: plan.bitrateKbps,
-                    audioBitrate: kind === 'music' ? Math.min(320, plan.bitrateKbps) : undefined,
+                    musicBitrate: kind === 'music' ? Math.min(320, plan.bitrateKbps) : undefined,
                     videoResolution: plan.resolution, offset: positionMs / 1000,
                     session: session, location: isLocal(address) ? 'lan' : 'wan',
                     'X-Plex-Session-Identifier': session, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                     'X-Plex-Product': 'Spool', 'X-Plex-Platform': 'Generic', 'X-Plex-Client-Profile-Name': 'Chrome'
                 };
-                if (plan.height)
+                // The profile named above says nothing of music.
+                if (kind === 'music')
+                    parameters['X-Plex-Client-Profile-Extra'] = 'add-transcode-target(type=musicProfile'
+                        + '&context=streaming&protocol=hls&container=mpegts&audioCodec=aac)';
+                else if (plan.height)
                     parameters['X-Plex-Client-Profile-Extra'] =
                         'add-limitation(scope=videoCodec&scopeName=h264&type=upperBound&name=video.height&value='
                         + plan.height + '&isRequired=true)';

@@ -43,7 +43,8 @@ function song(size, bitrate) {
         bitrate: bitrate, audioCodec: 'flac', container: 'flac', Part: [{ id: 3, key: '/library/parts/3/1/file.flac',
             duration: 240000, size: size, container: 'flac', Stream: [{ id: 4, streamType: 2, index: 0, codec: 'flac' }] }] }] };
     const pms = plex({ '/library/metadata/1': { Metadata: [track] } });
-    return pms.source.resolve({ itemId: '1', itemType: 'Audio', positionTicks: '0', preferredMaxBitrate: 5000000 }, pms.host);
+    return pms.source.resolve({ itemId: '1', itemType: 'Audio', positionTicks: '0', preferredMaxBitrate: 5000000,
+        preferredMaxHeight: 1080 }, pms.host);
 }
 
 function unnamedBitrate() {
@@ -59,6 +60,18 @@ function unnamedBitrate() {
     }).then(result => check(result.playMethod === 'Transcode', 'nothing known is still no proof that it fits'));
 }
 
+// Without a profile for music PMS answers 400: "No conversion profile found for protocol hls".
+function conversionProfile() {
+    step = 'converted song';
+    return song(300000000).then(result => {
+        const call = { url: result.url };
+        check(result.url.includes('/music/:/transcode/universal/start.m3u8'), 'comes over HLS');
+        check(/^add-transcode-target\(type=musicProfile&context=streaming&protocol=hls&container=mpegts&audioCodec=aac\)$/
+            .test(parameter(call, 'X-Plex-Client-Profile-Extra')), 'the request names what a song may become');
+        check(parameter(call, 'musicBitrate') === '320', 'and how large');
+    });
+}
+
 export function run() {
-    return playlist().then(unnamedBitrate);
+    return playlist().then(unnamedBitrate).then(conversionProfile);
 }
