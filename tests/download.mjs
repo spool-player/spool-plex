@@ -37,9 +37,16 @@ export function run() {
     let cleanup;
     return api.download({ itemId: '1', mode: 'original' }, host).then(result => {
         check(result.pick.choices.length === 3, 'editions and parts are exact choices in one picker');
+        check(result.pick.lasting === true, 'the answer still names the same file after a restart');
+        // For a season the host takes the first version that is one whole file, without a question.
+        check(JSON.stringify(result.pick.variants) === '[{"id":"11","label":"mp4"}]', 'half a film is no version');
+        return api.download({ itemId: '1', mode: 'original', variantId: result.pick.variants[0].id }, host);
+    }).then(result => {
+        check(result.url === origin + '/library/parts/3/file.mp4?download=1', 'a version alone is enough');
         return api.download({ itemId: '1', mode: 'original', variantId: '10' }, host);
     }).then(result => {
-        check(result.pick.kind === 'downloadPart' && result.pick.choices.length === 2, 'multipart requires explicit part');
+        check(result.pick.kind === 'downloadPart' && result.pick.choices.length === 2
+            && result.pick.variants.length === 0, 'multipart requires explicit part');
         return api.download({ itemId: '1', mode: 'original', variantId: '10', partId: '2' }, host);
     }).then(result => {
         check(result.url === origin + '/library/parts/2/file.mkv?download=1' && result.size === 1234

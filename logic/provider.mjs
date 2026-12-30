@@ -412,7 +412,7 @@ export function createSource(configuration, sourceHost) {
             // Even a 401 is only this address's answer: the account was just
             // read through the relay, so it must not ask for a new sign-in.
             if (host.isLogEnabled('debug')) host.log('debug', 'Plex download refused: only the relay answers', {});
-            throw new Error('download_unavailable');
+            throw new Error('download_over_relay');
         });
     }
 

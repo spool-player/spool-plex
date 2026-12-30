@@ -37,7 +37,11 @@ export function createDownloads(options) {
                         });
                     }
                     if (!choices.length) throw new Error('selected_part_unavailable');
-                    return { pick: { kind: 'downloadPart', itemId: args.itemId, modeLabel: modeLabel, choices: choices } };
+                    // A season takes the first of these for each episode instead of asking.
+                    const variants = candidates.filter(source => asArray(source.Part).length === 1 && partAvailable(source.Part[0]))
+                        .map(source => ({ id: key(source.id), label: label(source) }));
+                    return { pick: { kind: 'downloadPart', itemId: args.itemId, modeLabel: modeLabel, choices: choices,
+                        variants: variants, lasting: true } };
                 }
                 const mediaIndex = media.indexOf(candidates[0]);
                 const selected = media[mediaIndex];

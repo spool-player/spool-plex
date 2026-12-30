@@ -90,7 +90,7 @@ function movedDuringDownload(mode, count) {
     lost = true;
     const other = moved.resolve({});
     return pending.then(result => result.url, error => {
-        check(error.message === 'download_unavailable', 'unexpected download failure ' + error.message);
+        check(error.message === 'download_over_relay', 'unexpected download failure ' + error.message);
         return '';
     }).then(url => other.then(() => {
         check(!url.startsWith(relayed), mode + ' download given a relay address, move after ' + count);
@@ -199,10 +199,10 @@ export function run() {
         return fixture(relayed, 'track', 320).resolve({});
     }).then(result => {
         check(result.playMethod === 'DirectPlay', '320 kbps music plays directly');
-        return fails(() => fixture(relayed, 'movie', 20000).download({ mode: 'original' }), 'download_unavailable');
+        return fails(() => fixture(relayed, 'movie', 20000).download({ mode: 'original' }), 'download_over_relay');
     }).then(() => {
         const converted = fixture(relayed, 'movie', 20000);
-        return fails(() => converted.download({ mode: 'transcoded', maxBitrate: 1000000 }), 'download_unavailable')
+        return fails(() => converted.download({ mode: 'transcoded', maxBitrate: 1000000 }), 'download_over_relay')
             .then(() => check(!converted.calls.some(url => url.includes('/decision')), 'a refused download starts no transcode'));
     }).then(() => fixture(relayed, 'movie', 20000, { directAnswers: true }).download({ mode: 'original' })).then(result => {
         check(result.url.startsWith(direct + '/library/parts/3/'), 'a download leaves the relay when a direct address answers again');
@@ -219,7 +219,7 @@ export function run() {
         transcodes(result, 8000, 'a local plan keeps its own quality');
         return movedAtAnyTime('original');
     }).then(() => movedAtAnyTime('transcoded')).then(overlappingProbes)
-        .then(() => fails(() => directProbeFails(() => Promise.resolve({ status: 401, body: '' })), 'download_unavailable'))
+        .then(() => fails(() => directProbeFails(() => Promise.resolve({ status: 401, body: '' })), 'download_over_relay'))
         .then(() => fails(() => directProbeFails(() => Promise.reject(new Error('operation_cancelled'))), 'operation_cancelled'))
         .then(() => fails(() => fixture(relayed, 'movie', 20000, { answer: url => url.startsWith(relayed)
             ? Promise.resolve({ status: 401, body: '' }) : null }).download({ mode: 'original' }), 'http_401'));

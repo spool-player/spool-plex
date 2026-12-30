@@ -39,7 +39,7 @@ Plex limits its relay to 2 Mbps for everyone and does not lower a stream to fit.
 relay, playback therefore asks for at most 1.7 Mbps, which leaves room for audio,
 container overhead and peaks. A lower saved or measured quality still applies, and a
 quality picked for that play wins. Plex does not allow downloads over the relay: Spool
-looks for a direct address again and otherwise refuses with `download_unavailable`.
+looks for a direct address again and otherwise refuses with `download_over_relay`.
 A plan, its transcode decision and its URLs all use the address they were made for, even
 if another read moves the account to a different one meanwhile.
 
@@ -92,6 +92,7 @@ selected edition and part. Ambiguous editions and multipart items open one provi
 picker listing edition/part combinations; a multipart selection downloads **one part**,
 not an invented concatenation. Missing files remain visibly unavailable. The picker
 shows the host's original/converted mode and quality without adding a second quality control.
+For a season Spool asks nothing and takes the first version of each episode that is one file.
 
 Converted video downloads negotiate universal `decision` with `protocol=http`, then
 transfer `/video/:/transcode/universal/start.mkv?protocol=http&download=1` from offset zero.
