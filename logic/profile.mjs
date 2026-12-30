@@ -45,7 +45,11 @@ export function playbackPlan(media, context, local, isVideo = true, relay = fals
     const video = records(part.Stream).find(s => s.streamType === 1 || s.streamType === '1');
     const codec = String((video && video.codec) || media.videoCodec || '').toLowerCase();
     const height = wholeNumber((video && video.height) || media.height);
-    const bitrate = wholeNumber(Number(media.bitrate) * 1000, 1000000000000);
+    // PMS names none for some files, FLAC songs among them. A file with one
+    // part tells it by its size and length.
+    const length = Number(part.duration || media.duration);
+    const measured = asArray(media.Part).length === 1 && length > 0 ? Math.round(Number(part.size) * 8000 / length) : 0;
+    const bitrate = wholeNumber(Number(media.bitrate) * 1000, 1000000000000) || wholeNumber(measured, 1000000000000);
     const ceiling = maxBitrate(context, local, relay ? relayCeiling : undefined);
     const heightLimit = maxHeight(context);
     const codecs = (context.videoCodecs || []).map(c => String(c).trim().toLowerCase());
