@@ -354,6 +354,48 @@ function playbackFollowupContracts() {
         });
 }
 
+// A paused play gives way to another device with a stop, and starts again when
+// the viewer goes on. Plex keeps no place from a timeline without a duration.
+function playedOnAfterStop() {
+    step = 'played on after a stop';
+    const fixture = server({
+        ['GET ' + local + '/library/metadata/film']: { MediaContainer: { Metadata: [{ ratingKey: 'film', type: 'movie',
+            duration: 100000, Media: [{ id: 1, bitrate: 5000, width: 1920, height: 1080, videoCodec: 'h264',
+                Part: [{ id: 2, key: '/library/parts/2/file.mkv' }] }] }] } },
+        ['GET ' + local + '/video/:/transcode/universal/decision']: { MediaContainer: { Metadata: [{ Media: [{ bitrate: 4000,
+            Part: [{ decision: 'transcode', Stream: [{ streamType: 1, codec: 'h264', decision: 'transcode' }] }] }] }] } },
+        ['GET ' + local + '/video/:/transcode/universal/stop']: {},
+        ['GET ' + local + '/:/timeline']: {}
+    });
+    const source = createSource({ server: local, token: 'token', serverId: 'machine' }, { device: device });
+    const last = () => fixture.calls.filter(call => call.path === '/:/timeline').pop().url;
+    const run = forceTranscode => source.resolve({ itemId: 'film', positionTicks: '0', forceTranscode: forceTranscode },
+        fixture.host).then(play => {
+        const report = (event, seconds, transition) => source.report({ event: event, itemId: 'film',
+            playSessionId: play.playSessionId, playMethod: play.playMethod, positionTicks: String(seconds * 10000000),
+            transition: transition }, fixture.host);
+        const dated = message => check(/[?&]duration=100000(&|$)/.test(last()) && /[?&]partID=2(&|$)/.test(last()), message);
+        // Twice, as the other device can take over again.
+        return [0, 1].reduce(done => done.then(() => report('stop', 45)).then(() => report('start', 12, 'restart')).then(() => {
+            dated('the start after a stop carries the duration');
+            return report('progress', 13);
+        }).then(() => dated('so does its progress')), report('start', 0)).then(() => report('stop', 14)).then(() => {
+            dated('and the last stop');
+            check(last().indexOf('state=stopped') > 0 && last().indexOf('time=14000') > 0, 'which is sent again');
+            return play;
+        }).then(play => ({ play: play, report: report }));
+    });
+    return run(false).then(first => run(true).then(() => {
+        // Only the latest plays are remembered.
+        let later = Promise.resolve();
+        for (let i = 0; i < 70; ++i)
+            later = later.then(() => source.resolve({ itemId: 'film', positionTicks: '0' }, fixture.host)).then(play =>
+                source.report({ event: 'stop', itemId: 'film', playSessionId: play.playSessionId, positionTicks: '0' }, fixture.host));
+        return later.then(() => first.report('progress', 20)).then(() =>
+            check(last().indexOf('duration=') < 0, 'old plays are forgotten'));
+    }));
+}
+
 // The transcoder sends one audio track and draws embedded subtitles into the
 // picture: the ones selected on the part, as Plex's own clients leave them.
 function chosenTracks() {
@@ -799,5 +841,5 @@ export function run() {
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(chosenTracks).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(relatedContracts).then(playQueue).then(remoteContracts).then(home).then(hardening).then(relay)
-        .then(multiEpisode).then(reliability).then(watchState).then(music).then(abandonedStop);
+        .then(multiEpisode).then(reliability).then(watchState).then(music).then(abandonedStop).then(playedOnAfterStop);
 }
