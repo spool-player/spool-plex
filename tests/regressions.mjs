@@ -386,8 +386,8 @@ function baselineRepairs() {
     const source = createSource({ server: origin, token: 'secret', serverId: 'machine' }, host);
     const decimal = '9007199254749999';
     return source.resolve({ itemId: '1', forceTranscode: true, positionTicks: decimal }, host).then(result => {
-        check(parameter(result.url, 'offset') === '900719925.474'
-            && result.timelineOriginTicks === '9007199254740000', 'resolve retains millisecond server offset and exact source origin');
+        check(parameter(result.url, 'offset') === '0'
+            && result.timelineOriginTicks === undefined, 'a place no number holds exactly is left to Spool');
         return ['start', 'progress', 'stop'].reduce((pending, event) => pending.then(() =>
             source.report({ event: event, itemId: '1', positionTicks: decimal }, host).then(() => {
                 check(parameter(calls[calls.length - 1].url, 'time') === '900719925474',
@@ -399,9 +399,7 @@ function baselineRepairs() {
         const count = calls.length;
         return ['-1', '', '1.5', '1e3', ' 1', '+1', '01', '9223372036854775808', null, 9007199254740992]
             .reduce((pending, invalid) => pending.then(() =>
-                fails(() => source.resolve({ itemId: '1', positionTicks: invalid }, host), 'invalid_position')
-                    .then(() => fails(() => source.report({ event: 'start', itemId: '1', positionTicks: invalid }, host),
-                        'invalid_position'))
+                fails(() => source.report({ event: 'start', itemId: '1', positionTicks: invalid }, host), 'invalid_position')
                     .then(() => fails(() => source.progress({ itemId: '1', positionTicks: invalid }, host),
                         'invalid_position'))), Promise.resolve()).then(() =>
                 check(calls.length === count, 'invalid positions fail before any metadata or playback HTTP'));

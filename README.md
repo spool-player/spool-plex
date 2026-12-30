@@ -431,6 +431,8 @@ Release **0.2.10** needs Spool 0.10.0 or later. It adds:
   ticket. If the server refuses the ticket, you stay signed in.
 - Over Plex's relay Spool asks for a quality the relay can carry, and says that downloads
   need a direct connection.
+- Video that Plex converts can be sought in after resuming. Before, it hung or showed the
+  wrong picture. It also starts sooner, and separate subtitles stay in time.
 - Songs above your quality limit play, and Spool says why something is converted.
 - A film split into several files starts with its first part.
 - A play counts once, also after a lost connection.

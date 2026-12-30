@@ -350,7 +350,7 @@ function playbackAndCleanup() {
         decision = 'transcode';
         return resolve({ forceTranscode: true, positionTicks: '437000000', restrictVideoCodecs: true, videoCodecs: [' H264 '] });
     }).then(result => {
-        check(result.playMethod === 'Transcode' && result.url.includes('mediaIndex=2') && result.timelineOriginTicks === '437000000'
+        check(result.playMethod === 'Transcode' && result.url.includes('mediaIndex=2') && result.timelineOriginTicks === undefined
             && result.delivery.bitrate === 2000000 && result.source.bitrate === 6000000 && result.delivery.runtimeTicks === undefined,
             'transcode retains the PMS ordinal and reports separate source and output analysis');
         const report = event => source.report({ event: event, itemId: '1', playSessionId: result.playSessionId,

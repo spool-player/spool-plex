@@ -296,7 +296,7 @@ function playbackFollowupContracts() {
         return source.resolve({ itemId: 'quality', positionTicks: '0', maxBitrate: 1000000000, maxHeight: 4320,
             preferredMaxBitrate: 1000000, preferredMaxHeight: 480, measuredBitrate: 2000000, preferRemux: true }, fixture.host);
     }).then(result => {
-        check(result.playMethod === 'DirectPlay' && result.timelineOriginTicks === '0'
+        check(result.playMethod === 'DirectPlay' && result.timelineOriginTicks === undefined
             && result.url === local + '/library/parts/2/file.mkv?opaque=value&download=1',
             'Original overrides automatic/settings limits and remux preference without dropping part query parameters');
         return source.resolve({ itemId: 'quality', positionTicks: '0', preferRemux: true }, fixture.host);
@@ -324,8 +324,8 @@ function playbackFollowupContracts() {
     }).then(result => {
         check(String(result.conversionReasons) === 'other', 'never return unknown server text');
         session = result;
-        check(session.timelineOriginTicks === '437000000' && session.url.indexOf('offset=43.7') > 0,
-            'fractional server resume owns the whole offset, leaving no initial mpv seek');
+        check(session.timelineOriginTicks === undefined && session.url.indexOf('offset=0&') > 0,
+            'a resumed conversion is asked for from the beginning: Plex lists the whole film and leaves the pieces before an offset empty');
         return fails(() => report('stop'), 'http_404');
     }).then(() => report('start')).then(() => report('stop')).then(() => {
         check(stops === 2, 'only an acknowledged, known playback accepts an already-released transcoder');
@@ -720,10 +720,10 @@ export function run() {
             'transcoding retains selected original demand and omits its unsafe numeric file size');
         check(result.delivery.bitrate === 18000000 && result.delivery.sizeBytes === undefined
             && result.delivery.runtimeTicks === undefined, 'HLS uses negotiated bitrate without trusting original sizes or durations');
-        check(result.url.indexOf('mediaIndex=0') > 0 && result.url.indexOf('offset=60') > 0
+        check(result.url.indexOf('mediaIndex=0') > 0 && result.url.indexOf('offset=0&') > 0
             && result.url.indexOf('maxVideoBitrate=20000') > 0 && result.url.indexOf('videoResolution=1920x1080') > 0,
-            'from the right edition, position and ceiling');
-        check(result.timelineOriginTicks === '600000000', 'HLS media zero already represents the server resume offset');
+            'from the right edition and ceiling');
+        check(result.timelineOriginTicks === undefined, 'HLS media zero is the beginning of the film');
         check(result.trickplay.format === 'bif'
             && result.trickplay.url === local + '/library/parts/1000/indexes/sd?interval=10000',
             'transcoding retains the selected original part index, not an output-part index');

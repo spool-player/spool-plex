@@ -1104,7 +1104,6 @@ export function createSource(configuration, sourceHost) {
         download: (args, host) => downloads.download(args, host),
         downloadRelease: (args, host) => downloads.downloadRelease(args, host),
         resolve: (args, host) => {
-            const positionMs = milliseconds(args.positionTicks);
             return request(host, 'GET', metadata(args.itemId), { includeMarkers: 1,
                 includeIndexes: args.videoPreviews ? 1 : undefined }).then(result => {
                 const raw = metadataRow(result, args.itemId);
@@ -1132,12 +1131,14 @@ export function createSource(configuration, sourceHost) {
                 const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
                 const kind = raw.type === 'track' ? 'music' : 'video';
                 const endpoint = '/' + kind + '/:/transcode/universal/';
+                // Plex always lists the whole film. Asked for a place, it leaves the pieces before it
+                // empty, and the player would fetch every one of them first.
                 const parameters = {
                     path: metadata(args.itemId), mediaIndex: index, partIndex: 0, protocol: 'hls',
                     hasMDE: 1, fastSeek: 1, directPlay: 0, directStream: plan.directStream,
                     directStreamAudio: plan.directStream, videoQuality: 100, maxVideoBitrate: plan.bitrateKbps,
                     musicBitrate: kind === 'music' ? Math.min(320, plan.bitrateKbps) : undefined,
-                    videoResolution: plan.resolution, offset: positionMs / 1000,
+                    videoResolution: plan.resolution, offset: 0,
                     session: session, location: isLocal(address) ? 'lan' : 'wan',
                     'X-Plex-Session-Identifier': session, 'X-Plex-Client-Identifier': String(device.id || 'spool'),
                     'X-Plex-Product': 'Spool', 'X-Plex-Platform': 'Generic', 'X-Plex-Client-Profile-Name': 'Chrome'
@@ -1169,7 +1170,6 @@ export function createSource(configuration, sourceHost) {
                         audioStreamIndex: sent.audio, subtitleStreamIndex: sent.subtitle,
                         conversionReasons: method === 'DirectPlay' ? undefined : conversionReasons(plan.reasons, decision),
                         source: plan.source, delivery: delivery,
-                        timelineOriginTicks: method === 'DirectPlay' || positionMs === 0 ? '0' : String(positionMs) + '0000',
                         container: method === 'DirectPlay' ? selected.container || part.container || '' : 'mpegts',
                         // The server picks one audio track for a converted stream. The file's
                         // own tracks are listed, so another one can be asked for.
