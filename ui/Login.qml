@@ -295,18 +295,7 @@ FocusScope {
                                                                                                          || connection.uri)).filter(
                     (label, index, all) => all.indexOf(label) === index)
         const approved = []
-        let allowed = Promise.resolve()
-        for (const connection of server.connections) {
-            allowed = allowed.then(() => {
-                if (ticket !== generation)
-                    return
-                return provider.allowOrigin(connection.uri).then(() => approved.push(connection.uri), reason => {
-                    if (reason !== "origin_denied")
-                        throw reason
-                })
-            })
-        }
-        allowed.then(() => {
+        function connectApproved() {
             if (ticket !== generation)
                 return null
             return provider.request("connect", {
@@ -314,6 +303,38 @@ FocusScope {
                                         "address": typedAddress || "",
                                         "approved": approved
                                     })
+        }
+
+        // Try every encrypted route, including the relay, before asking about
+        // plain HTTP. A typed address already has the viewer's approval.
+        let allowed = Promise.resolve()
+        for (const connection of server.connections) {
+            if (!connection.uri.startsWith("https://") || connection.uri === typedAddress)
+                continue
+            allowed = allowed.then(() => {
+                if (ticket !== generation)
+                    return
+                return provider.allowOrigin(connection.uri).then(() => approved.push(connection.uri), reason => {
+                    if (reason !== "origin_denied" && reason !== "cancelled")
+                        throw reason
+                })
+            })
+        }
+        allowed.then(() => {
+            if (!typedAddress && !approved.length)
+                throw "server_unreachable"
+            return connectApproved()
+        }).catch(reason => {
+            if (ticket !== generation)
+                return null
+            // Ask at most once per selection, for the preferred fallback.
+            const fallback = server.connections.find(connection => connection.uri.startsWith("http://"))
+            if (reason !== "server_unreachable" || typedAddress || !fallback)
+                throw reason
+            return provider.allowOrigin(fallback.uri).then(() => {
+                approved.push(fallback.uri)
+                return connectApproved()
+            })
         }).then(account => {
             if (ticket === generation && account)
                 provider.complete(account)
