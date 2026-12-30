@@ -13,7 +13,7 @@ export function run() {
     const calls = [];
     const logs = [];
     const raw = { ratingKey: '1', type: 'movie', Media: [{ id: 10, container: 'mkv', bitrate: 12000, height: 1080,
-        Part: [1, 2].map(id => ({ id: id, key: '/library/parts/' + id + '/file.mkv', size: 1234,
+        Part: [1, 2].map(id => ({ id: id, duration: id * 60000, key: '/library/parts/' + id + '/file.mkv', size: 1234,
             Stream: [{ streamType: 1, codec: 'hevc', height: 1080 }] })) },
         { id: 11, container: 'mp4', Part: [{ id: 3, key: '/library/parts/3/file.mp4' }] }] };
     const host = { device: { id: 'test' }, isLogEnabled: () => true, log: (level, message, fields) => logs.push([level, message, fields]), http: (url, options) => {
@@ -57,6 +57,7 @@ export function run() {
         return fails(() => api.download(Object.assign({}, args, { partId: '99' }), host), 'selected_part_unavailable');
     }).then(() => api.download(args, host)).then(result => {
         cleanup = result.cleanup;
+        check(result.runtimeTicks === '1200000000', 'a part is as long as the part, not the film');
         check(result.container === 'mkv' && result.url.indexOf('/start.mkv?') > 0 && result.url.indexOf('protocol=http') > 0
             && result.url.indexOf('partIndex=1') > 0 && result.url.indexOf('download=1') > 0
             && result.url.indexOf('offset=0') > 0 && !result.url.includes('secret'), 'progressive finite URL binds exact part at media zero');

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { asArray, container, isRecord, key, partAvailable, plexFalse as denied, records } from './items.mjs';
+import { asArray, container, isRecord, key, partAvailable, plexFalse as denied, records, ticks } from './items.mjs';
 import { playbackPlan } from './profile.mjs';
 
 const endpoint = '/video/:/transcode/universal/';
@@ -86,6 +86,8 @@ export function createDownloads(options) {
                     if (host.isLogEnabled('debug')) host.log('debug', 'Plex progressive download accepted', { protocol: 'http', container: 'mkv' });
                     return { url: address + endpoint + 'start.mkv?' + options.query(parameters), container: 'mkv',
                         headers: Object.assign(options.headers(), { 'X-Plex-Session-Identifier': session }),
+                        // The library's length is that of all parts together.
+                        runtimeTicks: ticks(part.duration || (parts.length === 1 ? selected.duration : undefined)),
                         cleanup: { session: session } };
                 });
             });
