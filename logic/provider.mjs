@@ -872,6 +872,8 @@ export function createSource(configuration, sourceHost) {
                 collectionType: collectionTypes[d.type] || '' }))
         })),
         browse: (args, host) => {
+            if (args.parentType === 'Playlist')
+                return list(host, '/playlists/' + segment(args.parentId) + '/items', args);
             const key = section(args.parentId);
             if (args.parentId && !key)
                 return list(host, metadata(args.parentId) + '/children', args);

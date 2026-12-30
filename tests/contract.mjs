@@ -19,6 +19,7 @@ import { run as relay } from './relay.mjs';
 import { run as multiEpisode } from './multi-episode.mjs';
 import { run as reliability } from './reliability.mjs';
 import { run as watchState } from './watch-state.mjs';
+import { run as music } from './music.mjs';
 
 let step = 'start';
 function check(value, message) {
@@ -798,5 +799,5 @@ export function run() {
         check(events.length === 1 && events[0][1].itemId === '10', 'playback stopped elsewhere changes that item');
     }).then(previewContracts).then(chosenTracks).then(playbackFollowupContracts).then(downloadContracts).then(containerWatchedContracts).then(regressions)
         .then(capabilityAvailability).then(catalogue).then(relatedContracts).then(playQueue).then(remoteContracts).then(home).then(hardening).then(relay)
-        .then(multiEpisode).then(reliability).then(watchState).then(abandonedStop);
+        .then(multiEpisode).then(reliability).then(watchState).then(music).then(abandonedStop);
 }
