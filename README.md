@@ -436,7 +436,8 @@ Release **0.2.10** needs Spool 0.10.0 or later. It adds:
 - A play counts once, also after a lost connection.
 - Search finds more, and sign-in tries every encrypted address before an unencrypted one.
 
-With Spool after 0.13.0, playlists open in the order they have on the server.
+With Spool after 0.13.0, playlists open in the order they have on the server, and a film you
+went on with on another device can be continued here from either place.
 
 **0.2.6 (unreleased)** carries 0.2.4's shared-file identity for multi-episode
 files (0.2.4 shipped only in Spool's bundle, built from an untagged commit plus that
