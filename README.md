@@ -249,6 +249,8 @@ redacted; the Plex server token continues to travel in the media request headers
 not in the stream URL. Reproducing an authenticated request requires those
 private headers as well. Restart without the flag to restore safe URL logging.
 
+Plex keeps the place of a song or an audiobook only in a music library that stores
+track progress (`enableTrackOffsets`, off by default).
 Timeline reports include the known duration and media part, so Plex can update resume/watched
 state. Stopping releases remux/transcode sessions even if the final timeline report fails.
 Timeline and transcoder cleanup acknowledgments are retained separately during
