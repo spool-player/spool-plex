@@ -188,6 +188,8 @@ export function createSource(configuration, sourceHost) {
     let server = customAddress(configuration.server);
     let owned = configuration.owned;
     const sessions = new Map();
+    // Stopped plays, which can go on: Plex keeps no place from a timeline without a duration.
+    const endedPlays = new Map();
     // Titles played to their end, with their view count from before.
     const finished = new Map();
     const pings = new Map();
@@ -1319,9 +1321,11 @@ export function createSource(configuration, sourceHost) {
             const state = args.event === 'stop' ? 'stopped'
                 : args.event === 'progress' && args.buffering ? 'buffering'
                     : args.event === 'progress' && args.paused ? 'paused' : 'playing';
-            const playback = sessions.get(args.playSessionId) || {};
+            const playback = sessions.get(args.playSessionId) || endedPlays.get(args.playSessionId) || {};
             if (playback.itemId && playback.itemId !== args.itemId)
                 throw new Error('invalid_report');
+            if (endedPlays.delete(args.playSessionId))
+                sessions.set(args.playSessionId, playback);
             const positionMs = milliseconds(args.positionTicks);
             const transcode = (playback.method || args.playMethod) === 'Transcode'
                 || (playback.method || args.playMethod) === 'DirectStream';
@@ -1393,7 +1397,10 @@ export function createSource(configuration, sourceHost) {
                 });
             };
             playback.stopping = timeline.then(() => stop().then(() => {
-                sessions.delete(args.playSessionId);
+                if (sessions.delete(args.playSessionId))
+                    endedPlays.set(args.playSessionId, { itemId: playback.itemId, method: playback.method, views: playback.views,
+                        duration: playback.duration, partId: playback.partId, endpoint: playback.endpoint });
+                if (endedPlays.size > 64) endedPlays.delete(endedPlays.keys().next().value);
                 return {};
             }), error => stop().then(() => { throw error; }, () => { throw error; })).then(result => result, error => {
                 playback.stopping = null;
