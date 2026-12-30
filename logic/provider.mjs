@@ -188,6 +188,8 @@ export function createSource(configuration, sourceHost) {
     let server = customAddress(configuration.server);
     let owned = configuration.owned;
     const sessions = new Map();
+    // Titles played to their end, with their view count from before.
+    const finished = new Map();
     const pings = new Map();
     let reportingSession;
     let disconnect = null;
@@ -1154,7 +1156,7 @@ export function createSource(configuration, sourceHost) {
                         : Number.isInteger(bitrate) && bitrate > 0 && bitrate <= 1000000000000 ? { bitrate: bitrate } : undefined;
                     const duration = [raw.duration, selected.duration, part.duration]
                         .find(value => ticks(value) !== undefined && Number(value) > 0);
-                    sessions.set(session, { itemId: args.itemId, method: method,
+                    sessions.set(session, { itemId: args.itemId, method: method, views: Number(raw.viewCount) || 0,
                         duration: duration, partId: itemKey(part.id), endpoint: endpoint });
                     return {
                         url: method === 'DirectPlay' ? (service ? address + service : partUrl(part.key, address))
@@ -1323,7 +1325,10 @@ export function createSource(configuration, sourceHost) {
             const positionMs = milliseconds(args.positionTicks);
             const transcode = (playback.method || args.playMethod) === 'Transcode'
                 || (playback.method || args.playMethod) === 'DirectStream';
-            if (args.event === 'start') reportingSession = args.playSessionId;
+            if (args.event === 'start') {
+                reportingSession = args.playSessionId;
+                finished.delete(args.itemId);
+            }
             const managesQueue = reportingSession === undefined || reportingSession === args.playSessionId;
             if (args.event !== 'stop' && managesQueue)
                 queueReporter.update(args.queue, args.queueIndex);
@@ -1344,8 +1349,12 @@ export function createSource(configuration, sourceHost) {
                     'X-Plex-Session-Identifier': args.playSessionId }, managesQueue ? queueReporter.timeline(args.itemId) : {})).then(result => {
                     if (args.event === 'start')
                         playback.started = true;
-                    if (args.event === 'stop')
+                    if (args.event === 'stop') {
                         playback.timelineStopped = true;
+                        if (playback.duration > 0 && positionMs >= playback.duration * 0.9)
+                            finished.set(args.itemId, playback.views);
+                        if (finished.size > 64) finished.delete(finished.keys().next().value);
+                    }
                     return timelineReply(result);
                 });
             if (args.event !== 'stop') {
@@ -1395,8 +1404,19 @@ export function createSource(configuration, sourceHost) {
 
         favorite: (args, host) => request(host, 'PUT', '/:/rate', { key: args.itemId, identifier: library,
             rating: args.value ? 10 : -1 }).then(() => ({})),
-        played: (args, host) => request(host, 'GET', args.value ? '/:/scrobble' : '/:/unscrobble',
-            { key: args.itemId, identifier: library }).then(() => ({})),
+        // The server counts most plays that reach their end by itself, and
+        // counts every scrobble as another one.
+        played: (args, host) => {
+            const counted = args.value && finished.has(args.itemId)
+                ? request(host, 'GET', metadata(args.itemId)).then(result =>
+                    Number((metadataRow(result, args.itemId) || {}).viewCount) > finished.get(args.itemId))
+                : Promise.resolve(false);
+            return counted.then(done => done || request(host, 'GET', args.value ? '/:/scrobble' : '/:/unscrobble',
+                { key: args.itemId, identifier: library })).then(() => {
+                finished.delete(args.itemId);
+                return {};
+            });
+        },
         // Plex ignores a stopped timeline at zero, so a cleared position stayed
         // in Continue Watching on the server, and removeFromContinueWatching
         // only hides the hub entry. Scrobbling and unscrobbling both reset the
